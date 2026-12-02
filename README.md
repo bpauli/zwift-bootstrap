@@ -225,6 +225,15 @@ Wine cannot run the Bluetooth LE library of the game (`BleWin10Lib.dll`). So `la
 
 The helper listens on `$XDG_RUNTIME_DIR/zwift-bootstrap-ble.sock`. If `XDG_RUNTIME_DIR` is not set, or `zwift-bootstrap-ble` is not next to `zwift-bootstrap`, the game starts without Bluetooth LE, and `launch` writes one warning line. The helper writes its own lines on the stderr of `launch`, and each line starts with `ble-bridge:`. When the helper is ready, it writes `ble-bridge: listening on` and the socket path.
 
+The helper uses the Bluetooth adapter hci0. When there is no hci0, it uses the first adapter. To use a different adapter, for example a USB dongle next to a built-in adapter, set `ZWIFT_BLE_ADAPTER` to the name or to the Bluetooth address of the adapter:
+
+```sh
+ZWIFT_BLE_ADAPTER=hci1 zwift-bootstrap launch
+ZWIFT_BLE_ADAPTER=00:1A:7D:DA:71:13 zwift-bootstrap launch
+```
+
+For a USB dongle, use the address. The kernel can give the dongle a different name (hci number) after a reboot, but the address does not change. Upper case and lower case letters in the address are the same. `bluetoothctl list` shows the addresses of the adapters, and `ls /sys/class/bluetooth` shows the names. The helper writes `ble-bridge: using adapter`, the name and the address of the adapter that it uses, for example `ble-bridge: using adapter hci1 (00:1A:7D:DA:71:13)`. When the adapter is not there, the helper writes `ble-bridge: no Bluetooth adapter` and the name and the address of each adapter that is there, and it tells the game that Bluetooth is off.
+
 ### The CAP_NET_ADMIN capability
 
 The `.deb` package and the `.rpm` package give `/usr/bin/zwift-bootstrap-ble` the file capability `cap_net_admin+ep`. With it, the helper asks the kernel for a fast connection interval (30 ms to 50 ms) before each connection to a sensor. Without it, the kernel uses the interval that the sensor prefers, and the service discovery after the connection is slow: a Wahoo KICKR (180 ms) connects in about 25 s and a Wahoo cadence sensor (990 ms) in about 60 s, in place of about 4 s. BlueZ has no D-Bus API for the connection interval, so the helper sends the request on the Bluetooth management socket of the kernel, which accepts it only from a process with `CAP_NET_ADMIN`.

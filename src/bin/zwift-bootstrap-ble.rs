@@ -19,7 +19,8 @@ struct Cli {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match zwift_bootstrap::ble::serve(&cli.socket, cli.parent) {
+    let adapter = std::env::var("ZWIFT_BLE_ADAPTER").ok().filter(|name| !name.is_empty());
+    match zwift_bootstrap::ble::serve(&cli.socket, cli.parent, adapter.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("ble-bridge: {e}");
