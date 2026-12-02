@@ -348,7 +348,6 @@ pub(crate) fn write_secret(dest: &Path, bytes: &[u8]) -> io::Result<()> {
 /// The `Documents` dir of a Wine prefix is usually a link to `~/Documents`. The tmp file is
 /// next to the real file, so the rename stays on one filesystem, and the new file gets the
 /// mode of the old one. `NotFound` when the file does not exist: never creates a file.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn rewrite(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let real = fs::canonicalize(file)?;
     let mode = fs::metadata(&real)?.permissions();

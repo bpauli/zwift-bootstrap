@@ -5,12 +5,16 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::fs;
+use std::io;
 use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use roxmltree::Document;
+
+use crate::{Wine, disk};
 
 /// Wine reads its Direct3D options from this variable. It has priority over the registry keys
 /// `AppDefaults\<exe>\Direct3D` and `Direct3D`.
@@ -21,6 +25,10 @@ pub const D3D_CONFIG_ENV: &str = "WINE_D3D_CONFIG";
 /// has none (Wine commit 34d085e3e00c). An older Wine passes the check with the default
 /// renderer.
 const FIRST_WINE_THAT_NEEDS_VULKAN_FOR_VIDEO: (u32, u32) = (11, 20);
+
+/// Below `drive_c/users/<name>`. The game takes the Documents dir of Windows, and in a Wine
+/// prefix `Documents` is usually a link to `~/Documents`.
+const PREFS_IN_PROFILE: &str = "Documents/Zwift/prefs.xml";
 
 const CAPTURE_ELEMENT: &str = "VIDEO_CAPTURE_ENABLED";
 const CAPTURE_OFF: &str = "<VIDEO_CAPTURE_ENABLED>0</VIDEO_CAPTURE_ENABLED>";
@@ -156,6 +164,105 @@ impl VideoChoice {
         if let VideoChoice::Vulkan { d3d_config, .. } = self {
             command.env(D3D_CONFIG_ENV, d3d_config);
         }
+    }
+}
+
+/// All that `launch` does for video routes before it starts Wine. Never fails: each problem is
+/// a `VideoChoice`, and the game starts in all cases.
+///
+/// Edits each `prefs.xml` of the prefix that does not have Video Screenshots off. Runs
+/// `$WINE --version` when the caller named no renderer.
+pub(crate) fn apply(wine: &Wine) -> VideoChoice {
+    let capture = switch_off_capture(&wine.prefix);
+    decide(wine.d3d_config.as_deref(), capture, || {
+        wine_version(&wine.command)
+    })
+}
+
+/// Reads each `<prefix>/drive_c/users/*/Documents/Zwift/prefs.xml`, except `Public`, and
+/// writes the files that `with_capture_off` changes. The only maker of `CaptureOff`: it exists
+/// only when each file that exists has Video Screenshots off. Else the first problem is the
+/// result.
+fn switch_off_capture(prefix: &Path) -> Result<CaptureOff, CaptureKept> {
+    let users = prefix.join("drive_c/users");
+    let no_prefs = || CaptureKept::NoPrefs {
+        pattern: users.join("*").join(PREFS_IN_PROFILE),
+    };
+    let mut files: Vec<PathBuf> = match fs::read_dir(&users) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(no_prefs()),
+        Err(e) => {
+            return Err(CaptureKept::Io {
+                file: users,
+                cause: e.to_string(),
+            });
+        }
+        Ok(entries) => entries
+            .flatten()
+            .filter(|entry| entry.file_name() != "Public")
+            .map(|entry| entry.path().join(PREFS_IN_PROFILE))
+            .collect(),
+    };
+    files.sort();
+    let mut capture = CaptureOff {
+        switched_off_in: Vec::new(),
+    };
+    let mut kept = None;
+    let mut found = false;
+    for file in files {
+        let prefs = match fs::read(&file) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
+            prefs => prefs,
+        };
+        found = true;
+        match switch_off_in(&file, prefs) {
+            Ok(true) => capture.switched_off_in.push(file),
+            Ok(false) => {}
+            Err(problem) => kept = kept.or(Some(problem)),
+        }
+    }
+    match kept {
+        Some(kept) => Err(kept),
+        None if found => Ok(capture),
+        None => Err(no_prefs()),
+    }
+}
+
+/// `Ok(true)` when this call wrote the file.
+fn switch_off_in(file: &Path, prefs: io::Result<Vec<u8>>) -> Result<bool, CaptureKept> {
+    let io = |e: io::Error| CaptureKept::Io {
+        file: file.to_owned(),
+        cause: e.to_string(),
+    };
+    match with_capture_off(&prefs.map_err(io)?) {
+        Ok(None) => Ok(false),
+        Ok(Some(new)) => disk::rewrite(file, &new).map(|()| true).map_err(io),
+        Err(reason) => Err(CaptureKept::NotPrefs {
+            file: file.to_owned(),
+            reason,
+        }),
+    }
+}
+
+/// The Wine loader answers `--version` before it opens the prefix or starts wineserver, so
+/// the call is fast and changes nothing.
+fn wine_version(command: &OsStr) -> WineVersion {
+    let output = Command::new(command)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Ok(output) if output.status.success() => {
+            WineVersion::parse(&String::from_utf8_lossy(&output.stdout))
+        }
+        _ => WineVersion::Unknown,
     }
 }
 
