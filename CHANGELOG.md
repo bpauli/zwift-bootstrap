@@ -7,12 +7,14 @@ All notable changes to zwift-bootstrap are in this file. The format follows [Kee
 ### Added
 
 - `launch` prepares the game for video routes (issues #1 and #8). Before each start, it switches off Video Screenshots in each `drive_c/users/*/Documents/Zwift/prefs.xml` of the Wine prefix. On Wine 11.20 and later, it also gives Wine the Vulkan renderer for Direct3D with `WINE_D3D_CONFIG=renderer=vulkan`, because from this version the default renderer fails the video check of the game. The registry key and the manual setting in the game are no longer necessary. `launch` writes one `video:` line on stderr. A renderer in the `WINE_D3D_CONFIG` of the caller stays. See the README, "Video routes".
+- The Bluetooth LE helper `zwift-bootstrap-ble` uses the Bluetooth adapter in `ZWIFT_BLE_ADAPTER`, for example `ZWIFT_BLE_ADAPTER=hci1 zwift-bootstrap launch` (issue #11). This lets you use a USB dongle next to a built-in adapter. Without the variable, the helper uses hci0, or the first adapter, as before. The helper writes `ble-bridge: using adapter` and the name. When the adapter is not there, it writes the names of the adapters that are there. See the README, "Bluetooth LE sensors".
 
 ### Changed
 
 - `launch` now writes `Documents/Zwift/prefs.xml` in the Wine prefix. It changes only the value of `VIDEO_CAPTURE_ENABLED` and keeps all other bytes. It does not make the file when the game did not write it yet.
 - The `.deb` package recommends `gstreamer1.0-plugins-bad` and `gstreamer1.0-libav`, the GStreamer H.264 plugins for video routes.
 - Library: `Bootstrapper::launch` takes a `Wine` value in place of the `wine` and `wine_prefix` parameters.
+- Library: `ble::serve` takes the name of the Bluetooth adapter as a third parameter.
 
 ## [0.6.1] - 2026-12-02
 
