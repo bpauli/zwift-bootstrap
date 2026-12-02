@@ -1,15 +1,10 @@
-//! The process boundary to `zwift-bootstrap-login`, the web view helper. The helper shows
-//! one page and writes one `Answer` line on stdout. It knows nothing about Zwift.
-//!
-//! Public because the helper binary writes the line with the same `Answer` type that
-//! `run` reads, so the two sides cannot drift.
-
+use std::fmt;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// The helper's one stdout line.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub enum Answer {
     /// `redirect <url>`: the web view tried to go to a URL with the redirect prefix. The
     /// helper did not load it.
@@ -44,15 +39,23 @@ impl Answer {
     }
 }
 
+/// A redirect URL holds a login code, so Debug does not show it.
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Answer::Redirect(_) => f.write_str("Redirect(..)"),
+            Answer::Closed => f.write_str("Closed"),
+            Answer::NoDisplay => f.write_str("NoDisplay"),
+            Answer::Unreachable(reason) => f.debug_tuple("Unreachable").field(reason).finish(),
+        }
+    }
+}
+
 pub(crate) enum Outcome {
     Answer(Answer),
-    /// The helper did not start, or it ended with no valid line (for example exit status
-    /// 127 from the dynamic loader when WebKitGTK is missing).
     Unavailable(String),
 }
 
-/// Runs `helper <url> <redirect_prefix>` and waits for it. No timeout: a person is at the
-/// window. Never prints the helper's stdout, because a redirect URL holds a login code.
 pub(crate) fn run(helper: &Path, url: &str, redirect_prefix: &str) -> Outcome {
     let child = Command::new(helper)
         .arg(url)

@@ -303,11 +303,7 @@ pub fn write(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
 }
 
-/// The Zwift login server: the Keycloak token, logout and auth endpoints of one realm.
-/// Accepts the refresh tokens and codes that a test adds, each with its response body, and
-/// answers anything else with 400 `invalid_grant`. Logs each request with its form fields.
 pub struct FakeKeycloak {
-    /// The realm URL for `--auth-url`.
     pub url: String,
     state: Arc<Mutex<KeycloakState>>,
     server: Arc<tiny_http::Server>,
@@ -318,12 +314,10 @@ struct KeycloakState {
     refresh: HashMap<String, String>,
     codes: HashMap<String, String>,
     token_status: Option<u16>,
-    /// `Location` of a 302 from the auth endpoint.
     redirect: Option<String>,
     requests: Vec<KeycloakRequest>,
 }
 
-/// One request: the endpoint (`token`, `logout` or `auth`) and its form or query fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeycloakRequest {
     pub endpoint: String,
@@ -335,9 +329,7 @@ pub fn keycloak_request(endpoint: &str, fields: &[(&str, &str)]) -> KeycloakRequ
     KeycloakRequest { endpoint: endpoint.to_owned(), fields }
 }
 
-/// A token response like Keycloak's, with spaces after the colons, so that a parse and
-/// a new serialization would not give the same bytes.
-pub fn token_body(access: &str, refresh: &str) -> String {
+pub fn spaced_token_body(access: &str, refresh: &str) -> String {
     format!(
         r#"{{"access_token": "{access}", "expires_in": 21600, "refresh_expires_in": 691200, "refresh_token": "{refresh}", "token_type": "Bearer", "not-before-policy": 0, "session_state": "s1", "scope": "openid"}}"#
     )
@@ -365,15 +357,12 @@ impl FakeKeycloak {
     pub fn accept_code(&self, code: &str, body: String) {
         self.state.lock().unwrap().codes.insert(code.to_owned(), body);
     }
-    /// The token endpoint answers with this status and an empty body.
     pub fn fail_token(&self, status: u16) {
         self.state.lock().unwrap().token_status = Some(status);
     }
-    /// The auth endpoint answers with a 302 to `location`.
     pub fn redirect_auth(&self, location: &str) {
         self.state.lock().unwrap().redirect = Some(location.to_owned());
     }
-    /// Drains the log.
     pub fn take_requests(&self) -> Vec<KeycloakRequest> {
         std::mem::take(&mut self.state.lock().unwrap().requests)
     }
@@ -437,7 +426,6 @@ fn answer_keycloak(mut request: tiny_http::Request, state: &Mutex<KeycloakState>
     let _ = request.respond(tiny_http::Response::from_string(body).with_status_code(status).with_header(json));
 }
 
-/// A realm URL where a connect is refused, like a computer with no network.
 pub fn closed_url() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();

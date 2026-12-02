@@ -40,7 +40,6 @@ jobs:
 
       - run: cargo deb --locked
 
-      # The tarball users can have no WebKitGTK. Only zwift-bootstrap-login links it.
       - name: Check that zwift-bootstrap does not link WebKitGTK or GTK
         run: "! readelf -d target/release/zwift-bootstrap | grep -E 'NEEDED.*(webkit|gtk|soup|javascriptcore)'"
 

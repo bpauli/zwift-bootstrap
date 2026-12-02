@@ -326,9 +326,6 @@ fn write_atomic(dest: &Path, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
     replace(dest, tmp, File::create(tmp)?, bytes)
 }
 
-/// Like `write_atomic`, for a file that only the user may read: the parent dir gets mode
-/// 0700, and the temp file `<dest>.tmp` has mode 0600 from its creation, so no other user
-/// can open it between the create and a chmod.
 pub(crate) fn write_secret(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = dest.parent() {
         fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;

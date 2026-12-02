@@ -1,10 +1,3 @@
-//! The login window: one web page in WebKitGTK. It ends when the page goes to a URL that
-//! starts with the redirect prefix, and writes one `Answer` line on stdout.
-//!
-//! This is a separate binary so that `zwift-bootstrap` starts on a computer without
-//! WebKitGTK, and so that no GTK thread or WebKit process lives in the process that becomes
-//! Wine. It knows nothing about Zwift: it gets the URL and the prefix as arguments.
-
 use std::cell::RefCell;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -46,11 +39,10 @@ fn show(url: &str, redirect_prefix: &str) -> Answer {
         }
     };
 
-    // Ephemeral: no cookie and no cache on disk. The session file is the only secret.
     let context = WebContext::new_ephemeral();
     let view = WebView::with_context(&context);
     if let Some(settings) = WebViewExt::settings(&view) {
-        // A login form needs no GPU, and the GPU path can show a blank window on NVIDIA.
+        // The WebKitGTK GPU path can show a blank window with the NVIDIA driver.
         settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
     }
 
@@ -72,7 +64,6 @@ fn show(url: &str, redirect_prefix: &str) -> Answer {
         }
     });
 
-    // The second catch of the redirect: the prefix host does not resolve.
     let prefix = redirect_prefix.to_owned();
     let found = finish.clone();
     view.connect_load_failed(move |_, _, uri, error| {

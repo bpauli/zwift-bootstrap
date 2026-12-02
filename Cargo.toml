@@ -34,17 +34,13 @@ eframe = { version = "0.37", default-features = false, features = ["glow", "wayl
 glutin_egl_sys = "0.7"
 libloading = "0.8"
 glow = "0.17"
-# The Keycloak token responses and the session file.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# The login window helper only. The main binary must start without WebKitGTK.
 gtk = { version = "0.18", optional = true }
-# v2_16: the ephemeral web context and the hardware acceleration policy.
 webkit2gtk = { version = "2.0", features = ["v2_16"], optional = true }
 
 [features]
 default = ["login-window"]
-# Builds zwift-bootstrap-login. Without it, `launch` starts the game with its own login screen.
 login-window = ["dep:gtk", "dep:webkit2gtk"]
 
 [[bin]]

@@ -20,6 +20,5 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test the real login window
         run: xvfb-run -a cargo test --locked --test cli -- --ignored
-      # zwift-bootstrap must start on a computer without WebKitGTK. Only zwift-bootstrap-login links it.
       - name: Check that zwift-bootstrap does not link WebKitGTK or GTK
         run: "! readelf -d target/debug/zwift-bootstrap | grep -E 'NEEDED.*(webkit|gtk|soup|javascriptcore)'"

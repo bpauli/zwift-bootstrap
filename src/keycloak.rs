@@ -1,7 +1,3 @@
-//! The Zwift login server (Keycloak, OpenID Connect) as the official launcher uses it:
-//! public client `Game_Launcher`, redirect URI `http://zwift/`, no secret, no PKCE.
-//! ureq and the JSON of the server stay here.
-
 use std::fmt;
 use std::io::Read;
 use std::time::Duration;
@@ -10,13 +6,12 @@ use crate::Error;
 use crate::login::GameToken;
 
 const CLIENT_ID: &str = "Game_Launcher";
-/// The only redirect URI that Keycloak accepts for Game_Launcher. Never loaded.
+/// The only redirect URI that Keycloak accepts for client Game_Launcher.
 pub(crate) const REDIRECT_URI: &str = "http://zwift/";
 const BODY_MAX: u64 = 64 * 1024;
 
 pub(crate) struct Realm {
     agent: ureq::Agent,
-    /// `http(s)://...`, always ends with `/`.
     base: String,
 }
 
@@ -34,12 +29,9 @@ pub(crate) enum Grant<'a> {
     Code(&'a AuthCode),
 }
 
-/// One request, one attempt.
 pub(crate) enum Reply<T> {
     Ok(T),
-    /// HTTP 400 or 401: the server refused the token or the code.
     Refused(String),
-    /// No connection, a timeout, another status, or a body that is not a token response.
     Unreachable(String),
 }
 
@@ -107,7 +99,6 @@ impl Realm {
         Ok(Realm { agent, base })
     }
 
-    /// The login page. It ends with a redirect to `REDIRECT_URI` with a `code`.
     pub(crate) fn auth_url(&self) -> String {
         format!(
             "{}protocol/openid-connect/auth?client_id={CLIENT_ID}&redirect_uri=http%3A%2F%2Fzwift%2F&login=true&response_type=code",
@@ -115,8 +106,6 @@ impl Realm {
         )
     }
 
-    /// Keeps the response body unchanged as the `GameToken`, because the game reads more
-    /// fields than `Wire` has.
     pub(crate) fn token(&self, grant: Grant<'_>) -> Reply<Tokens> {
         let form = match grant {
             Grant::Refresh(refresh) => {
@@ -140,7 +129,6 @@ impl Realm {
         }
     }
 
-    /// Ends the session of `refresh` at the server.
     pub(crate) fn logout(&self, refresh: &RefreshToken) -> Reply<()> {
         match self.post("logout", [("client_id", CLIENT_ID), ("refresh_token", refresh.as_str())]) {
             Reply::Ok((200 | 204, _)) => Reply::Ok(()),
@@ -150,7 +138,6 @@ impl Realm {
         }
     }
 
-    /// `Ok((status, body))` for each status. The error text never holds the form.
     fn post<'a>(&self, endpoint: &str, form: impl IntoIterator<Item = (&'a str, &'a str)>) -> Reply<(u16, String)> {
         let url = format!("{}protocol/openid-connect/{endpoint}", self.base);
         let response = match self.agent.post(&url).send_form(form) {
@@ -184,8 +171,6 @@ fn refused_or_unreachable<T>(status: u16, body: &str) -> Reply<T> {
     }
 }
 
-/// `http://zwift/?session_state=..&iss=..&code=..` gives the code. `error=..` gives
-/// `Err(error, error_description)`. The error text never holds the URL, which can hold a code.
 pub(crate) fn parse_redirect(url: &str) -> Result<AuthCode, String> {
     let Some(rest) = url.strip_prefix(REDIRECT_URI) else {
         return Err(format!("the login window did not go to {REDIRECT_URI}"));

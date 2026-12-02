@@ -80,7 +80,6 @@ struct Common {
 
 #[derive(Args)]
 struct Account {
-    /// The Zwift login server. Only for tests.
     #[arg(long, default_value = zwift_bootstrap::DEFAULT_AUTH_URL, hide = true)]
     auth_url: String,
 }
@@ -115,8 +114,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Exit codes: 0 ok or up to date, 1 `verify` found problems or `login` has no session,
-/// 2 any error, 130 cancelled in the progress window.
 fn run(command: Command, progress: &mut Progress) -> Result<ExitCode, Error> {
     match command {
         Command::Check(common) => {
@@ -199,9 +196,6 @@ fn run(command: Command, progress: &mut Progress) -> Result<ExitCode, Error> {
     }
 }
 
-/// The session in `$XDG_STATE_HOME/zwift-bootstrap/session.json`, else
-/// `~/.local/state/zwift-bootstrap/session.json`. The login window is the file
-/// `zwift-bootstrap-login` next to this binary.
 fn login(account: &Account) -> Result<Login, Error> {
     let login_window = env::current_exe()
         .map(|exe| exe.with_file_name("zwift-bootstrap-login"))

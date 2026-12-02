@@ -77,7 +77,7 @@ const LAUNCHER_STUB: (&str, &[u8]) =
 pub const BLE_SOCKET_ENV: &str = "ZWIFT_BLE_SOCKET";
 
 /// The launcher stub appends the value of this variable unchanged as `--token=` and removes
-/// the variable before it starts the game. Same name as TOKEN_ENV in shim/zwiftlauncher.c.
+/// the variable before it starts the game.
 pub const TOKEN_ENV: &str = "ZWIFT_BOOTSTRAP_TOKEN";
 
 pub struct Config {
@@ -270,12 +270,11 @@ impl Bootstrapper {
     /// `ZwiftAppDev.exe` when present. `ble_socket`: where `ble::serve` listens, passed to
     /// the game in `BLE_SOCKET_ENV`.
     ///
-    /// Order: the install check (fast, can fail), the login (can open the login window,
-    /// never fails), the shims, the graphics profile, exec. So an invalid install opens no
-    /// login window. Reports `Event::Login` and `Event::Graphics`. With a token from `login`
-    /// the stub gets it in `TOKEN_ENV`. With no token, `TOKEN_ENV` is removed, so the stub
-    /// adds no `--token=` and the game shows its own login screen. Never an empty value: the
-    /// game then tries a token login with no credentials and shows a login error at start.
+    /// An invalid install opens no login window. Reports `Event::Login` and `Event::Graphics`.
+    /// With a token from `login` the stub gets it in `TOKEN_ENV`. With no token, `TOKEN_ENV`
+    /// is removed, so the stub adds no `--token=` and the game shows its own login screen.
+    /// Never an empty value: the game then tries a token login with no credentials and shows
+    /// a login error at start.
     pub fn launch(
         &self,
         wine: &OsStr,

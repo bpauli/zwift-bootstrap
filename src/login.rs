@@ -1,10 +1,3 @@
-//! The Zwift session of the user: what `launch` gives the game, the session file, `login`
-//! and `logout`. The login server is in `keycloak`, the login window in `login_window`.
-//!
-//! The session file `$XDG_STATE_HOME/zwift-bootstrap/session.json` holds one refresh token
-//! (`{"refresh_token":"..."}`, mode 0600). It is the only secret on disk: the login window
-//! keeps no cookie, and the access token is new at each start.
-
 use std::fmt;
 use std::fs;
 use std::io;
@@ -17,7 +10,6 @@ use crate::{Error, Event, disk};
 pub const DEFAULT_AUTH_URL: &str = "https://secure.zwift.com/auth/realms/zwift/";
 
 pub struct LoginConfig {
-    /// `$XDG_STATE_HOME/zwift-bootstrap/session.json`.
     pub session_file: PathBuf,
     /// The URL of the Keycloak realm.
     pub auth_url: String,
@@ -32,9 +24,6 @@ pub struct Login {
     login_window: PathBuf,
 }
 
-/// The body of a Keycloak token response of client Game_Launcher, unchanged, for
-/// `--token=`. Never empty, and no NUL, CR or LF, so it is safe in an environment variable
-/// and on the Windows command line. Debug shows no value.
 pub(crate) struct GameToken(String);
 
 /// What happened to the login. `launch` reports it once as `Event::Login`.
@@ -73,10 +62,8 @@ enum Via {
     LoginWindow,
 }
 
-/// What the session file holds.
 enum Kept {
     Nothing,
-    /// The file does not read or is not a session. The next login replaces it.
     Unusable(String),
     Session(RefreshToken),
 }
@@ -95,7 +82,6 @@ impl Login {
         })
     }
 
-    /// Never fails: each problem is `LoginChoice::GameLoginScreen`, sent as `Event::Login`.
     pub(crate) fn token_for_launch(&self, on_event: &mut dyn FnMut(Event)) -> Option<GameToken> {
         match self.start(on_event) {
             Ok((token, via)) => {
@@ -142,8 +128,6 @@ impl Login {
         Ok((tokens.game, via))
     }
 
-    /// A refused session opens the login window. A server that does not answer does not,
-    /// because the login page cannot load either.
     fn acquire(&self, on_event: &mut dyn FnMut(Event)) -> Result<(Tokens, Via), Fallback> {
         match self.read_session() {
             Kept::Nothing => {}
