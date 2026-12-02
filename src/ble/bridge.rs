@@ -46,6 +46,7 @@ pub fn serve(socket: &Path, parent: u32) -> Result<(), String> {
 
 async fn run(socket: &Path, parent: u32, mgmt: Option<OwnedFd>) -> Result<(), String> {
     if std::os::unix::process::parent_id() != parent {
+        eprintln!("ble-bridge: process {parent} is no longer the parent of the helper, so the helper stops");
         return Ok(());
     }
     if UnixStream::connect(socket).await.is_ok() {
@@ -53,6 +54,7 @@ async fn run(socket: &Path, parent: u32, mgmt: Option<OwnedFd>) -> Result<(), St
     }
     let _ = std::fs::remove_file(socket);
     let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+    eprintln!("ble-bridge: listening on {}", socket.display());
     let adapter = match default_adapter().await {
         Ok(adapter) => Some(adapter),
         Err(e) => {

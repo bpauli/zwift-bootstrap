@@ -22,7 +22,7 @@ fn main() -> ExitCode {
     match zwift_bootstrap::ble::serve(&cli.socket, cli.parent) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("zwift-bootstrap-ble: {e}");
+            eprintln!("ble-bridge: {e}");
             ExitCode::from(2)
         }
     }

@@ -194,7 +194,7 @@ Wine cannot run the Bluetooth LE library of the game (`BleWin10Lib.dll`). So `la
 1. Make sure that BlueZ runs and that the Bluetooth adapter is on: `bluetoothctl show` must show `Powered: yes`.
 2. Start the game with `zwift-bootstrap launch` and pair the sensors in the pairing screen. You do not have to pair the sensors in Linux first.
 
-The helper listens on `$XDG_RUNTIME_DIR/zwift-bootstrap-ble.sock`. If `XDG_RUNTIME_DIR` is not set, or `zwift-bootstrap-ble` is not next to `zwift-bootstrap`, the game starts without Bluetooth LE, and `launch` writes one warning line.
+The helper listens on `$XDG_RUNTIME_DIR/zwift-bootstrap-ble.sock`. If `XDG_RUNTIME_DIR` is not set, or `zwift-bootstrap-ble` is not next to `zwift-bootstrap`, the game starts without Bluetooth LE, and `launch` writes one warning line. The helper writes its own lines on the stderr of `launch`, and each line starts with `ble-bridge:`. When the helper is ready, it writes `ble-bridge: listening on` and the socket path.
 
 ### The CAP_NET_ADMIN capability
 

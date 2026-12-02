@@ -203,6 +203,54 @@ fn launch_without_the_ble_helper_next_to_the_binary_starts_the_game_without_blue
     assert!(stderr(&output).contains(&format!("cannot start {}", helper.display())), "{}", stderr(&output));
 }
 
+fn ble_helper(socket: &Path, parent: u32) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_zwift-bootstrap-ble"));
+    command.arg(socket).arg(format!("--parent={parent}")).stdin(Stdio::null()).stdout(Stdio::null());
+    command
+}
+
+#[test]
+fn ble_helper_says_why_it_stops_when_its_parent_is_gone() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let socket = dir.path().join("ble.sock");
+    let output = ble_helper(&socket, 1).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        stderr(&output).contains("ble-bridge: process 1 is no longer the parent of the helper, so the helper stops"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!socket.exists());
+}
+
+#[test]
+fn ble_helper_says_where_it_listens_and_prefixes_its_errors() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let socket = dir.path().join("ble.sock");
+    let mut helper = ble_helper(&socket, std::process::id()).stderr(Stdio::piped()).spawn().unwrap();
+    let lines = std::io::BufRead::lines(std::io::BufReader::new(helper.stderr.take().unwrap()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || lines.map_while(Result::ok).for_each(|line| drop(tx.send(line))));
+    let listening = format!("ble-bridge: listening on {}", socket.display());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut seen = Vec::new();
+    while !seen.contains(&listening) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(line) => seen.push(line),
+            Err(_) => break,
+        }
+    }
+    let busy = ble_helper(&socket, std::process::id()).output().unwrap();
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    assert!(seen.contains(&listening), "{seen:?}");
+    assert!(seen.iter().all(|line| line.starts_with("ble-bridge: ")), "{seen:?}");
+    assert_eq!(busy.status.code(), Some(2), "{busy:?}");
+    let busy_stderr = stderr(&busy);
+    assert!(busy_stderr.ends_with(&format!("ble-bridge: another bridge serves {}\n", socket.display())), "{busy_stderr}");
+}
+
 #[test]
 fn launch_keeps_a_wineprefix_from_the_environment() {
     let script: &[u8] = b"printf '%s\\n' \"$WINEPREFIX\"\n";

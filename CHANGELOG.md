@@ -4,6 +4,10 @@ All notable changes to zwift-bootstrap are in this file. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- The Bluetooth LE helper `zwift-bootstrap-ble` no longer stops without a message when the `launch` process is not its parent at the start. It now writes the reason. It also writes `ble-bridge: listening on <socket>` when it is ready, and its error lines now start with `ble-bridge:` like all its other lines. Together with the game log, these lines show if the game could not reach a running helper or if the helper did not start (issue #8).
+
 ## [0.6.0] - 2026-12-02
 
 ### Added
