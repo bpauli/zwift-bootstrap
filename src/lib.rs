@@ -23,12 +23,18 @@
 //! - `ble`      the Bluetooth LE bridge that the BleWin10Lib shim talks to
 //! - `graphics` the graphics profile that `launch` writes, and its setting
 //! - `gpu_test` the OpenGL workload that `graphics` picks the profile from
+//! - `keycloak` the Zwift login server: the token and logout requests, the redirect
+//! - `login`    the session of the user: what `launch` gives the game, `login`, `logout`
+//! - `login_window` the process boundary to the web view helper `zwift-bootstrap-login`
 //! - this file  the public surface, `verify`, `launch`
 
 pub mod ble;
 mod disk;
 mod gpu_test;
 mod graphics;
+mod keycloak;
+mod login;
+pub mod login_window;
 mod model;
 mod net;
 mod parallel;
@@ -46,6 +52,7 @@ use std::process::Command;
 use disk::{Inspection, LocalState, Pending};
 
 pub use graphics::{GpuTest, GraphicsChoice, GraphicsSetting, Profile};
+pub use login::{DEFAULT_AUTH_URL, Fallback, Login, LoginChoice, LoginConfig, LogoutOutcome};
 pub use model::{Checksum, Crc32, PathRejection, RelPath, Version};
 
 pub const DEFAULT_BASE_URL: &str = "https://cdn.zwift.com/gameassets/Zwift_Updates_Root/";
@@ -68,6 +75,10 @@ const LAUNCHER_STUB: (&str, &[u8]) =
 
 /// The environment variable that tells the BleWin10Lib shim where `ble::serve` listens.
 pub const BLE_SOCKET_ENV: &str = "ZWIFT_BLE_SOCKET";
+
+/// The launcher stub appends the value of this variable unchanged as `--token=` and removes
+/// the variable before it starts the game.
+pub const TOKEN_ENV: &str = "ZWIFT_BOOTSTRAP_TOKEN";
 
 pub struct Config {
     pub install_dir: PathBuf,
@@ -156,6 +167,8 @@ pub enum Event {
     Warning(String),
     /// From `launch`, once, before the game starts.
     Graphics(GraphicsChoice),
+    /// From `launch`, once, before the game starts.
+    Login(LoginChoice),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +199,10 @@ pub enum Error {
     NotInstalled { dir: PathBuf, reason: String },
     #[error("invalid base URL {0:?}")]
     BaseUrl(String),
+    #[error("invalid auth URL {0:?}")]
+    AuthUrl(String),
+    #[error("cannot reach the Zwift login server ({0}); the session is kept, run `logout` again")]
+    LoginServer(String),
     #[error("server sent an invalid {what}: {reason}")]
     BadServerData { what: &'static str, reason: String },
     #[error("manifest checksum mismatch: expected {expected}, got {actual}")]
@@ -250,16 +267,20 @@ impl Bootstrapper {
     /// Replace this process with
     /// `$WINE .zwift-bootstrap/ZwiftLauncher.exe ZwiftApp.exe --launcher_version=1.2.0 EXTRA...`,
     /// working dir = install dir. The stub starts the game as its child. Prefers
-    /// `ZwiftAppDev.exe` when present. Refuses when there is no valid install. Writes the
-    /// shims and the graphics profile first, and reports the profile as `Event::Graphics`.
-    /// `ble_socket`: where `ble::serve` listens, passed to the game in `BLE_SOCKET_ENV`. No
-    /// `--token=`: with an empty value the game tries a token login with no credentials and
-    /// shows a login error at start.
+    /// `ZwiftAppDev.exe` when present. `ble_socket`: where `ble::serve` listens, passed to
+    /// the game in `BLE_SOCKET_ENV`.
+    ///
+    /// An invalid install opens no login window. Reports `Event::Login` and `Event::Graphics`.
+    /// With a token from `login` the stub gets it in `TOKEN_ENV`. With no token, `TOKEN_ENV`
+    /// is removed, so the stub adds no `--token=` and the game shows its own login screen.
+    /// Never an empty value: the game then tries a token login with no credentials and shows
+    /// a login error at start.
     pub fn launch(
         &self,
         wine: &OsStr,
         wine_prefix: &Path,
         ble_socket: Option<&Path>,
+        login: &Login,
         extra: &[OsString],
         on_event: &mut dyn FnMut(Event),
     ) -> Result<Infallible, Error> {
@@ -273,6 +294,7 @@ impl Bootstrapper {
             }
             LocalState::Installed { manifest, .. } => manifest,
         };
+        let token = login.token_for_launch(on_event);
         self.install_shims()?;
         let stub = self.install_launcher_stub()?;
         let choice = graphics::apply(&self.layout, &manifest, gpu_test::run)?;
@@ -283,6 +305,10 @@ impl Bootstrapper {
             "ZwiftApp.exe"
         };
         let mut command = Command::new(wine);
+        match token {
+            Some(token) => command.env(TOKEN_ENV, token.as_json()),
+            None => command.env_remove(TOKEN_ENV),
+        };
         if let Some(socket) = ble_socket {
             command.env(BLE_SOCKET_ENV, socket);
         }
@@ -337,4 +363,15 @@ impl Bootstrapper {
 /// A game file that `launch` replaced with a shim is not a problem for `verify`.
 fn is_shim(path: &RelPath, file: &Path) -> bool {
     SHIMS.iter().any(|(name, bytes)| path.as_str() == *name && std::fs::read(file).is_ok_and(|b| b == *bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_launcher_stub_reads_the_token_from_token_env() {
+        let wide: Vec<u8> = TOKEN_ENV.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(LAUNCHER_STUB.1.windows(wide.len()).any(|w| w == wide), "{TOKEN_ENV} in UTF-16LE");
+    }
 }

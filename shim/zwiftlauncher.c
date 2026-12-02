@@ -8,8 +8,15 @@
  * check. See docs/protocol.md.
  *
  * Wine leaves the current directory out of the CreateProcessW search path
- * here, so the game is found with SearchPathW first. */
+ * here, so the game is found with SearchPathW first.
+ *
+ * The game reads --token=JSON from its raw command line and does not undo
+ * the \" escapes that Wine adds when it converts a Unix argv. So the JSON
+ * comes in ZWIFT_BOOTSTRAP_TOKEN and is appended unescaped. */
 #include <windows.h>
+
+#define TOKEN_ENV L"ZWIFT_BOOTSTRAP_TOKEN"
+#define TOKEN_ARG L" --token="
 
 static WCHAR *skip_arg(WCHAR *p)
 {
@@ -35,10 +42,20 @@ int main(void)
     WCHAR buf[MAX_PATH], exe[MAX_PATH];
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
-    DWORD code = 1;
+    DWORD code = 1, token = GetEnvironmentVariableW(TOKEN_ENV, NULL, 0);
     if (*name == L'"') name++, end--;
     if (end <= name || end - name >= MAX_PATH) return 2;
     lstrcpynW(buf, name, (int)(end - name) + 1);
+    if (token) {
+        int len = lstrlenW(command), arg = lstrlenW(TOKEN_ARG);
+        WCHAR *line = HeapAlloc(GetProcessHeap(), 0, (len + arg + token) * sizeof(WCHAR));
+        if (!line) return 5;
+        lstrcpyW(line, command);
+        lstrcpyW(line + len, TOKEN_ARG);
+        GetEnvironmentVariableW(TOKEN_ENV, line + len + arg, token);
+        SetEnvironmentVariableW(TOKEN_ENV, NULL);
+        command = line;
+    }
     ZeroMemory(&si, sizeof si);
     si.cb = sizeof si;
     if (!SearchPathW(NULL, buf, NULL, MAX_PATH, exe, NULL)) return 3;

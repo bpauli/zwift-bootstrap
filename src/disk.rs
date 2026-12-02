@@ -26,6 +26,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -322,7 +323,26 @@ fn write_atomic(dest: &Path, tmp: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = tmp.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut file = File::create(tmp)?;
+    replace(dest, tmp, File::create(tmp)?, bytes)
+}
+
+pub(crate) fn write_secret(dest: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = dest.parent() {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+    }
+    let mut tmp = dest.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let file = File::options().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    replace(dest, &tmp, file, bytes)
+}
+
+fn replace(dest: &Path, tmp: &Path, mut file: File, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
@@ -396,6 +416,21 @@ mod tests {
         assert!(!layout.install.join("a/b").exists());
         assert!(layout.install.join("a/keep").exists());
         layout.remove(&rel("a/b/c")).unwrap();
+    }
+
+    #[test]
+    fn write_secret_gives_only_the_user_access_also_after_a_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("state");
+        let dest = parent.join("session.json");
+        fs::create_dir(&parent).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(parent.join("session.json.tmp"), "half").unwrap();
+        fs::set_permissions(parent.join("session.json.tmp"), fs::Permissions::from_mode(0o644)).unwrap();
+        write_secret(&dest, b"secret").unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((fs::read(&dest).unwrap(), mode(&dest), mode(&parent)), (b"secret".to_vec(), 0o600, 0o700));
+        assert!(!parent.join("session.json.tmp").exists());
     }
 
     #[test]
