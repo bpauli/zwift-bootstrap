@@ -55,7 +55,7 @@ async fn run(socket: &Path, parent: u32, mgmt: Option<OwnedFd>) -> Result<(), St
     let _ = std::fs::remove_file(socket);
     let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     eprintln!("ble-bridge: listening on {}", socket.display());
-    let adapter = match default_adapter().await {
+    let adapter = match find_adapter(None).await {
         Ok(adapter) => Some(adapter),
         Err(e) => {
             eprintln!("ble-bridge: no Bluetooth adapter: {e}");
@@ -94,11 +94,29 @@ async fn run(socket: &Path, parent: u32, mgmt: Option<OwnedFd>) -> Result<(), St
     Ok(())
 }
 
-async fn default_adapter() -> Result<Adapter, String> {
-    let connect = async { bluer::Session::new().await?.default_adapter().await };
-    match tokio::time::timeout(Duration::from_secs(5), connect).await {
-        Ok(adapter) => adapter.map_err(|e| e.to_string()),
-        Err(_) => Err("BlueZ did not answer".into()),
+async fn find_adapter(wanted: Option<&str>) -> Result<Adapter, String> {
+    let connect = async {
+        let session = bluer::Session::new().await?;
+        let names = session.adapter_names().await?;
+        Ok::<_, bluer::Error>((session, names))
+    };
+    let (session, names) = match tokio::time::timeout(Duration::from_secs(5), connect).await {
+        Ok(found) => found.map_err(|e| e.to_string())?,
+        Err(_) => return Err("BlueZ did not answer".into()),
+    };
+    let name = choose_adapter(wanted, names)?;
+    session.adapter(&name).map_err(|e| e.to_string())
+}
+
+/// Without `wanted`, the first name in sorted order wins. BlueZ names the adapters `hciN`,
+/// so this is hci0 when it is there, like `bluer::Session::default_adapter`.
+fn choose_adapter(wanted: Option<&str>, mut names: Vec<String>) -> Result<String, String> {
+    names.sort();
+    match wanted {
+        Some(name) if names.iter().any(|n| n == name) => Ok(name.to_owned()),
+        Some(name) if names.is_empty() => Err(format!("{name} is not there, adapters: none")),
+        Some(name) => Err(format!("{name} is not there, adapters: {}", names.join(", "))),
+        None => names.into_iter().next().ok_or_else(|| "BlueZ has no adapter".to_owned()),
     }
 }
 
@@ -572,5 +590,41 @@ impl Bridge {
         if let Err(e) = ch.write_ext(&data, &request).await {
             self.log(format!("Bluetooth helper: write {name} {characteristic}: {e}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_adapter;
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn without_a_wanted_adapter_hci0_wins() {
+        assert_eq!(choose_adapter(None, names(&["hci1", "hci0"])), Ok("hci0".into()));
+    }
+
+    #[test]
+    fn without_a_wanted_adapter_and_without_hci0_the_first_sorted_name_wins() {
+        assert_eq!(choose_adapter(None, names(&["hci2", "hci1"])), Ok("hci1".into()));
+    }
+
+    #[test]
+    fn a_wanted_adapter_that_is_there_wins() {
+        assert_eq!(choose_adapter(Some("hci1"), names(&["hci0", "hci1"])), Ok("hci1".into()));
+    }
+
+    #[test]
+    fn a_wanted_adapter_that_is_not_there_is_an_error_that_names_all_adapters() {
+        let error = choose_adapter(Some("hci3"), names(&["hci1", "hci0"])).unwrap_err();
+        assert_eq!(error, "hci3 is not there, adapters: hci0, hci1");
+    }
+
+    #[test]
+    fn no_adapters_is_an_error() {
+        assert!(choose_adapter(None, Vec::new()).is_err());
+        assert_eq!(choose_adapter(Some("hci0"), Vec::new()), Err("hci0 is not there, adapters: none".into()));
     }
 }
