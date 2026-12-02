@@ -4,6 +4,8 @@ All notable changes to zwift-bootstrap are in this file. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-03
+
 ### Added
 
 - `launch` prepares the game for video routes (issues #1 and #8). Before each start, it switches off Video Screenshots in each `drive_c/users/*/Documents/Zwift/prefs.xml` of the Wine prefix. On Wine 11.20 and later, it also gives Wine the Vulkan renderer for Direct3D with `WINE_D3D_CONFIG=renderer=vulkan`, because from this version the default renderer fails the video check of the game. The registry key and the manual setting in the game are no longer necessary. `launch` writes one `video:` line on stderr. A renderer in the `WINE_D3D_CONFIG` of the caller stays. See the README, "Video routes".
@@ -133,7 +135,8 @@ All notable changes to zwift-bootstrap are in this file. The format follows [Kee
 - The `zwift-start` script and a desktop entry.
 - Release builds for linux_amd64 and an AUR package.
 
-[Unreleased]: https://github.com/bpauli/zwift-bootstrap/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/bpauli/zwift-bootstrap/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/bpauli/zwift-bootstrap/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/bpauli/zwift-bootstrap/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/bpauli/zwift-bootstrap/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/bpauli/zwift-bootstrap/compare/v0.5.1...v0.5.2
