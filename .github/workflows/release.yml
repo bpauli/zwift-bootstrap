@@ -21,7 +21,7 @@ jobs:
       - name: Install build tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates curl gcc-mingw-w64-x86-64 git jq libdbus-1-dev pkg-config rpm
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl gcc-mingw-w64-x86-64 git jq libdbus-1-dev libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config rpm
 
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -40,6 +40,10 @@ jobs:
 
       - run: cargo deb --locked
 
+      # The tarball users can have no WebKitGTK. Only zwift-bootstrap-login links it.
+      - name: Check that zwift-bootstrap does not link WebKitGTK or GTK
+        run: "! readelf -d target/release/zwift-bootstrap | grep -E 'NEEDED.*(webkit|gtk|soup|javascriptcore)'"
+
       # The builtin auto-req uses ldd, which also lists the libraries of libdbus. find-requires
       # lists only the libraries that the binaries link, as rpmbuild does.
       - run: cargo generate-rpm --auto-req find-requires
@@ -48,7 +52,7 @@ jobs:
         run: |
           name="zwift-bootstrap_${VERSION}_linux_amd64"
           mkdir -p "dist/contrib"
-          cp target/release/zwift-bootstrap target/release/zwift-bootstrap-ble README.md LICENSE-MIT LICENSE-APACHE dist/
+          cp target/release/zwift-bootstrap target/release/zwift-bootstrap-ble target/release/zwift-bootstrap-login README.md LICENSE-MIT LICENSE-APACHE dist/
           cp contrib/zwift-start contrib/zwift.desktop contrib/zwift.png dist/contrib/
           tar czf "${name}.tar.gz" -C dist .
           cp target/debian/zwift-bootstrap_*_amd64.deb .

@@ -77,6 +77,7 @@ maintainer-scripts = "debian/"
 assets = [
     ["target/release/zwift-bootstrap", "usr/bin/", "755"],
     ["target/release/zwift-bootstrap-ble", "usr/bin/", "755"],
+    ["target/release/zwift-bootstrap-login", "usr/bin/", "755"],
     ["contrib/zwift-start", "usr/bin/", "755"],
     ["contrib/zwift.desktop", "usr/share/applications/zwift-bootstrap.desktop", "644"],
     ["contrib/zwift.png", "usr/share/icons/hicolor/192x192/apps/zwift-bootstrap.png", "644"],
@@ -88,6 +89,7 @@ release = "1"
 assets = [
     { source = "target/release/zwift-bootstrap", dest = "/usr/bin/", mode = "755" },
     { source = "target/release/zwift-bootstrap-ble", dest = "/usr/bin/", mode = "755", caps = "cap_net_admin=ep" },
+    { source = "target/release/zwift-bootstrap-login", dest = "/usr/bin/", mode = "755" },
     { source = "contrib/zwift-start", dest = "/usr/bin/zwift-start", mode = "755" },
     { source = "contrib/zwift.desktop", dest = "/usr/share/applications/zwift-bootstrap.desktop", mode = "644" },
     { source = "contrib/zwift.png", dest = "/usr/share/icons/hicolor/192x192/apps/zwift-bootstrap.png", mode = "644" },
