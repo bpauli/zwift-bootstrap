@@ -28,8 +28,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Runs while process `parent` is this process's parent: `launch` passes its own PID,
-/// which Wine keeps after the exec, so the bridge ends with the game. Without `adapter`,
-/// the bridge uses hci0, or the first adapter when there is no hci0.
+/// which Wine keeps after the exec, so the bridge ends with the game. `adapter` is the name
+/// or the address of the adapter. Without it, the bridge uses hci0, or the first adapter
+/// when there is no hci0.
 pub fn serve(socket: &Path, parent: u32, adapter: Option<&str>) -> Result<(), String> {
     let mgmt = match mgmt::open() {
         Ok(fd) => Some(fd),
@@ -57,8 +58,8 @@ async fn run(socket: &Path, parent: u32, wanted: Option<&str>, mgmt: Option<Owne
     let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     eprintln!("ble-bridge: listening on {}", socket.display());
     let adapter = match find_adapter(wanted).await {
-        Ok(adapter) => {
-            eprintln!("ble-bridge: using adapter {}", adapter.name());
+        Ok((adapter, address)) => {
+            eprintln!("ble-bridge: using adapter {} ({address})", adapter.name());
             Some(adapter)
         }
         Err(e) => {
@@ -98,30 +99,40 @@ async fn run(socket: &Path, parent: u32, wanted: Option<&str>, mgmt: Option<Owne
     Ok(())
 }
 
-async fn find_adapter(wanted: Option<&str>) -> Result<Adapter, String> {
+async fn find_adapter(wanted: Option<&str>) -> Result<(Adapter, Address), String> {
     let connect = async {
         let session = bluer::Session::new().await?;
-        let names = session.adapter_names().await?;
-        Ok::<_, bluer::Error>((session, names))
+        let mut adapters = Vec::new();
+        for name in session.adapter_names().await? {
+            let address = session.adapter(&name)?.address().await?;
+            adapters.push((name, address));
+        }
+        Ok::<_, bluer::Error>((session, adapters))
     };
-    let (session, names) = match tokio::time::timeout(Duration::from_secs(5), connect).await {
+    let (session, adapters) = match tokio::time::timeout(Duration::from_secs(5), connect).await {
         Ok(found) => found.map_err(|e| e.to_string())?,
         Err(_) => return Err("BlueZ did not answer".into()),
     };
-    let name = choose_adapter(wanted, names)?;
-    session.adapter(&name).map_err(|e| e.to_string())
+    let (name, address) = choose_adapter(wanted, adapters)?;
+    Ok((session.adapter(&name).map_err(|e| e.to_string())?, address))
 }
 
-/// Without `wanted`, the first name in sorted order wins. BlueZ names the adapters `hciN`,
-/// so this is hci0 when it is there, like `bluer::Session::default_adapter`.
-fn choose_adapter(wanted: Option<&str>, mut names: Vec<String>) -> Result<String, String> {
-    names.sort();
-    match wanted {
-        Some(name) if names.iter().any(|n| n == name) => Ok(name.to_owned()),
-        Some(name) if names.is_empty() => Err(format!("{name} is not there, adapters: none")),
-        Some(name) => Err(format!("{name} is not there, adapters: {}", names.join(", "))),
-        None => names.into_iter().next().ok_or_else(|| "BlueZ has no adapter".to_owned()),
+fn choose_adapter(wanted: Option<&str>, mut adapters: Vec<(String, Address)>) -> Result<(String, Address), String> {
+    adapters.sort();
+    let Some(wanted) = wanted else {
+        let hci0 = adapters.iter().find(|(name, _)| name == "hci0");
+        return hci0.or(adapters.first()).cloned().ok_or_else(|| "BlueZ has no adapter".to_owned());
+    };
+    let wanted_address = wanted.parse::<Address>().ok();
+    if let Some(found) = adapters.iter().find(|(name, address)| name == wanted || Some(*address) == wanted_address) {
+        return Ok(found.clone());
     }
+    let present = if adapters.is_empty() {
+        "none".to_owned()
+    } else {
+        adapters.iter().map(|(name, address)| format!("{name} ({address})")).collect::<Vec<_>>().join(", ")
+    };
+    Err(format!("{wanted} is not there, adapters: {present}"))
 }
 
 /// What the bridge knows while one game is connected. Locked only between awaits.
@@ -599,31 +610,59 @@ impl Bridge {
 
 #[cfg(test)]
 mod tests {
+    use bluer::Address;
+
     use super::choose_adapter;
 
-    fn names(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| n.to_string()).collect()
+    const HCI0: &str = "00:1A:7D:DA:71:12";
+    const HCI1: &str = "00:1A:7D:DA:71:13";
+
+    fn adapter(name: &str, address: &str) -> (String, Address) {
+        (name.to_owned(), address.parse().unwrap())
     }
 
     #[test]
     fn without_a_wanted_adapter_hci0_wins() {
-        assert_eq!(choose_adapter(None, names(&["hci1", "hci0"])), Ok("hci0".into()));
+        let adapters = vec![adapter("hci1", HCI1), adapter("hci0", HCI0)];
+        assert_eq!(choose_adapter(None, adapters), Ok(adapter("hci0", HCI0)));
     }
 
     #[test]
     fn without_a_wanted_adapter_and_without_hci0_the_first_sorted_name_wins() {
-        assert_eq!(choose_adapter(None, names(&["hci2", "hci1"])), Ok("hci1".into()));
+        let adapters = vec![adapter("hci2", HCI0), adapter("hci1", HCI1)];
+        assert_eq!(choose_adapter(None, adapters), Ok(adapter("hci1", HCI1)));
     }
 
     #[test]
-    fn a_wanted_adapter_that_is_there_wins() {
-        assert_eq!(choose_adapter(Some("hci1"), names(&["hci0", "hci1"])), Ok("hci1".into()));
+    fn a_wanted_name_that_is_there_wins() {
+        let adapters = vec![adapter("hci0", HCI0), adapter("hci1", HCI1)];
+        assert_eq!(choose_adapter(Some("hci1"), adapters), Ok(adapter("hci1", HCI1)));
     }
 
     #[test]
-    fn a_wanted_adapter_that_is_not_there_is_an_error_that_names_all_adapters() {
-        let error = choose_adapter(Some("hci3"), names(&["hci1", "hci0"])).unwrap_err();
-        assert_eq!(error, "hci3 is not there, adapters: hci0, hci1");
+    fn a_wanted_address_that_is_there_wins() {
+        let adapters = vec![adapter("hci0", HCI0), adapter("hci1", HCI1)];
+        assert_eq!(choose_adapter(Some(HCI1), adapters), Ok(adapter("hci1", HCI1)));
+    }
+
+    #[test]
+    fn a_wanted_address_in_lower_case_wins() {
+        let adapters = vec![adapter("hci0", HCI0), adapter("hci1", HCI1)];
+        assert_eq!(choose_adapter(Some("00:1a:7d:da:71:13"), adapters), Ok(adapter("hci1", HCI1)));
+    }
+
+    #[test]
+    fn a_wanted_name_that_is_not_there_is_an_error_that_lists_all_adapters() {
+        let adapters = vec![adapter("hci1", HCI1), adapter("hci0", HCI0)];
+        let error = choose_adapter(Some("hci3"), adapters).unwrap_err();
+        assert_eq!(error, "hci3 is not there, adapters: hci0 (00:1A:7D:DA:71:12), hci1 (00:1A:7D:DA:71:13)");
+    }
+
+    #[test]
+    fn a_wanted_address_that_is_not_there_is_an_error_that_lists_all_adapters() {
+        let adapters = vec![adapter("hci0", HCI0)];
+        let error = choose_adapter(Some("00:11:22:33:44:55"), adapters).unwrap_err();
+        assert_eq!(error, "00:11:22:33:44:55 is not there, adapters: hci0 (00:1A:7D:DA:71:12)");
     }
 
     #[test]
