@@ -3,12 +3,248 @@
 //!
 //! No other module knows the path of `prefs.xml` or its syntax.
 
+use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::ops::Range;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+use std::process::Command;
 
 use roxmltree::Document;
 
+/// Wine reads its Direct3D options from this variable. It has priority over the registry keys
+/// `AppDefaults\<exe>\Direct3D` and `Direct3D`.
+pub const D3D_CONFIG_ENV: &str = "WINE_D3D_CONFIG";
+
+/// The first Wine whose default renderer fails the video check of the game. From this version
+/// dxgi refuses a video device on an adapter with no decode profiles, and the OpenGL adapter
+/// has none (Wine commit 34d085e3e00c). An older Wine passes the check with the default
+/// renderer.
+const FIRST_WINE_THAT_NEEDS_VULKAN_FOR_VIDEO: (u32, u32) = (11, 20);
+
 const CAPTURE_ELEMENT: &str = "VIDEO_CAPTURE_ENABLED";
 const CAPTURE_OFF: &str = "<VIDEO_CAPTURE_ENABLED>0</VIDEO_CAPTURE_ENABLED>";
+
+/// What `launch` did for video routes. One per launch, in `Event::Video`.
+///
+/// Each variant is one path through `decide`. The `video:` line (`Display`) and the
+/// `WINE_D3D_CONFIG` that Wine gets (`set_renderer`) both come from the variant, so they
+/// cannot disagree. `Vulkan` needs a `CaptureOff`: with the Vulkan renderer and Video
+/// Screenshots on, the game can stop at the start of a ride (issue #1).
+#[derive(Clone, Debug, PartialEq)]
+pub enum VideoChoice {
+    /// Wine gets `d3d_config`, which has `renderer=vulkan`.
+    Vulkan {
+        d3d_config: OsString,
+        capture: CaptureOff,
+    },
+    /// The `WINE_D3D_CONFIG` of the caller names a renderer. Wine gets it unchanged.
+    CallerRenderer {
+        d3d_config: OsString,
+        capture: Result<CaptureOff, CaptureKept>,
+    },
+    /// This Wine passes the video check with its default renderer. Wine gets the
+    /// `WINE_D3D_CONFIG` of the caller as it is. `version` is the first word of
+    /// `$WINE --version`.
+    DefaultRenderer {
+        version: String,
+        capture: Result<CaptureOff, CaptureKept>,
+    },
+    /// Video Screenshots can be on, so the Vulkan renderer is not safe. Wine gets the
+    /// `WINE_D3D_CONFIG` of the caller as it is, and video routes show the technical error of
+    /// the game.
+    CaptureKept(CaptureKept),
+}
+
+/// Proof that each `prefs.xml` in the Wine prefix has an explicit 0 for Video Screenshots at
+/// this launch. The field is private: only `switch_off_capture` makes one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureOff {
+    /// The files that this launch wrote. Empty when each file had the 0 already.
+    switched_off_in: Vec<PathBuf>,
+}
+
+/// Why `launch` cannot make sure that Video Screenshots is off.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CaptureKept {
+    /// The game did not write `prefs.xml` yet: the first start in this prefix. `pattern` is
+    /// where `launch` looked. `launch` does not make the file.
+    NoPrefs { pattern: PathBuf },
+    /// Not a complete Zwift settings file. `launch` does not write it.
+    NotPrefs { file: PathBuf, reason: String },
+    /// A read or write error.
+    Io { file: PathBuf, cause: String },
+}
+
+impl fmt::Display for VideoChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let capture = |capture: &Result<CaptureOff, CaptureKept>| match capture {
+            Ok(off) => off.to_string(),
+            Err(kept) => format!("Video Screenshots not switched off ({kept})"),
+        };
+        match self {
+            VideoChoice::Vulkan { capture, .. } => {
+                write!(f, "Vulkan renderer for the video decoder, {capture}")
+            }
+            VideoChoice::CallerRenderer {
+                d3d_config,
+                capture: c,
+            } => {
+                write!(
+                    f,
+                    "renderer from {D3D_CONFIG_ENV} ({}), {}",
+                    d3d_config.to_string_lossy(),
+                    capture(c)
+                )
+            }
+            VideoChoice::DefaultRenderer {
+                version,
+                capture: c,
+            } => {
+                write!(
+                    f,
+                    "default renderer ({version} passes the video check without Vulkan), {}",
+                    capture(c)
+                )
+            }
+            VideoChoice::CaptureKept(kept @ CaptureKept::NoPrefs { .. }) => {
+                write!(f, "off at this start ({kept})")
+            }
+            VideoChoice::CaptureKept(kept) => {
+                write!(f, "off (cannot switch off Video Screenshots: {kept})")
+            }
+        }
+    }
+}
+
+impl fmt::Display for CaptureOff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.switched_off_in.is_empty() {
+            return f.write_str("Video Screenshots off");
+        }
+        let files: Vec<_> = self
+            .switched_off_in
+            .iter()
+            .map(|file| file.display().to_string())
+            .collect();
+        write!(f, "Video Screenshots switched off in {}", files.join(", "))
+    }
+}
+
+impl fmt::Display for CaptureKept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CaptureKept::NoPrefs { pattern } => write!(
+                f,
+                "no {} yet; the game makes it at its first start",
+                pattern.display()
+            ),
+            CaptureKept::NotPrefs { file, reason } => write!(
+                f,
+                "{} is not a Zwift settings file: {reason}",
+                file.display()
+            ),
+            CaptureKept::Io { file, cause } => write!(f, "{}: {cause}", file.display()),
+        }
+    }
+}
+
+impl VideoChoice {
+    /// The only writer of `WINE_D3D_CONFIG`. Only `Vulkan` sets it. For each other variant Wine
+    /// gets the variable of the caller as it is, set or not set.
+    pub(crate) fn set_renderer(&self, command: &mut Command) {
+        if let VideoChoice::Vulkan { d3d_config, .. } = self {
+            command.env(D3D_CONFIG_ENV, d3d_config);
+        }
+    }
+}
+
+/// The policy, pure. A renderer of the caller wins. Then the Wine version tells if the Vulkan
+/// renderer is necessary, and only then the capture proof tells if it is safe.
+fn decide(
+    caller_d3d_config: Option<&OsStr>,
+    capture: Result<CaptureOff, CaptureKept>,
+    wine_version: impl FnOnce() -> WineVersion,
+) -> VideoChoice {
+    if let Some(config) = caller_d3d_config.filter(|config| names_renderer(config)) {
+        return VideoChoice::CallerRenderer {
+            d3d_config: config.to_owned(),
+            capture,
+        };
+    }
+    match wine_version() {
+        WineVersion::Release { major, minor, text }
+            if (major, minor) < FIRST_WINE_THAT_NEEDS_VULKAN_FOR_VIDEO =>
+        {
+            VideoChoice::DefaultRenderer {
+                version: text,
+                capture,
+            }
+        }
+        // A Wine that does not say its version is not taken as old: with Video Screenshots
+        // off, no harm from the Vulkan renderer is known.
+        _ => match capture {
+            Ok(capture) => VideoChoice::Vulkan {
+                d3d_config: with_vulkan(caller_d3d_config),
+                capture,
+            },
+            Err(kept) => VideoChoice::CaptureKept(kept),
+        },
+    }
+}
+
+/// True when Wine finds a `renderer` key in the value: an entry, between `,` or `;`, that
+/// starts with `renderer=`. Same rule as `config_list_get_value` in Wine
+/// `dlls/wined3d/wined3d_main.c`: exact case, no trim.
+fn names_renderer(d3d_config: &OsStr) -> bool {
+    d3d_config
+        .as_bytes()
+        .split(|b| matches!(b, b',' | b';'))
+        .any(|entry| entry.starts_with(b"renderer="))
+}
+
+/// The value for Wine when the caller named no renderer. The other keys of the caller stay:
+/// `csmt=0` gives `csmt=0,renderer=vulkan`.
+fn with_vulkan(caller: Option<&OsStr>) -> OsString {
+    let mut config = OsString::new();
+    if let Some(caller) = caller.filter(|caller| !caller.is_empty()) {
+        config.push(caller);
+        config.push(",");
+    }
+    config.push("renderer=vulkan");
+    config
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum WineVersion {
+    /// `text` is the first word of `$WINE --version`, for example `wine-11.0`.
+    Release {
+        major: u32,
+        minor: u32,
+        text: String,
+    },
+    /// `$WINE --version` did not answer, or the answer does not start with `wine-N.N`.
+    Unknown,
+}
+
+impl WineVersion {
+    /// `wine-11.20 (Staging)` is 11.20. `wine-10.0-rc3` is 10.0.
+    fn parse(stdout: &str) -> WineVersion {
+        let release = || {
+            let text = stdout.split_whitespace().next()?;
+            let (major, rest) = text.strip_prefix("wine-")?.split_once('.')?;
+            let minor = &rest[..rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(rest.len())];
+            Some(WineVersion::Release {
+                major: major.parse().ok()?,
+                minor: minor.parse().ok()?,
+                text: text.to_owned(),
+            })
+        };
+        release().unwrap_or(WineVersion::Unknown)
+    }
+}
 
 /// The edit of `prefs.xml`, pure.
 ///
@@ -68,6 +304,256 @@ fn capture_edit(prefs: &str) -> Result<Option<(Range<usize>, String)>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn off(switched_off_in: &[&str]) -> CaptureOff {
+        CaptureOff {
+            switched_off_in: switched_off_in.iter().map(PathBuf::from).collect(),
+        }
+    }
+
+    fn no_prefs() -> CaptureKept {
+        CaptureKept::NoPrefs {
+            pattern: PathBuf::from("/prefix/drive_c/users/*/Documents/Zwift/prefs.xml"),
+        }
+    }
+
+    fn wine(major: u32, minor: u32) -> impl FnOnce() -> WineVersion {
+        move || WineVersion::Release {
+            major,
+            minor,
+            text: format!("wine-{major}.{minor}"),
+        }
+    }
+
+    fn wine_11_20() -> WineVersion {
+        wine(11, 20)()
+    }
+
+    fn never_asked() -> WineVersion {
+        panic!("$WINE --version runs, but the caller named a renderer")
+    }
+
+    #[test]
+    fn a_renderer_of_the_caller_wins_and_the_other_keys_stay() {
+        let vulkan = |d3d_config: &str| VideoChoice::Vulkan {
+            d3d_config: d3d_config.into(),
+            capture: off(&[]),
+        };
+        let caller = |d3d_config: &str| VideoChoice::CallerRenderer {
+            d3d_config: d3d_config.into(),
+            capture: Ok(off(&[])),
+        };
+        let table = [
+            (None, vulkan("renderer=vulkan")),
+            (Some(""), vulkan("renderer=vulkan")),
+            (Some("csmt=0"), vulkan("csmt=0,renderer=vulkan")),
+            (Some("xrenderer=gl"), vulkan("xrenderer=gl,renderer=vulkan")),
+            (Some("renderer"), vulkan("renderer,renderer=vulkan")),
+            (Some("renderer=gl"), caller("renderer=gl")),
+            (Some("csmt=0;renderer=gl"), caller("csmt=0;renderer=gl")),
+            (
+                Some("csmt=0,renderer=vulkan"),
+                caller("csmt=0,renderer=vulkan"),
+            ),
+        ];
+        for (d3d_config, expected) in table {
+            let version: fn() -> WineVersion =
+                if matches!(expected, VideoChoice::CallerRenderer { .. }) {
+                    never_asked
+                } else {
+                    wine_11_20
+                };
+            assert_eq!(
+                decide(d3d_config.map(OsStr::new), Ok(off(&[])), version),
+                expected,
+                "{d3d_config:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn vulkan_needs_capture_off_and_a_caller_renderer_needs_no_wine_version() {
+        assert_eq!(
+            decide(None, Err(no_prefs()), wine(11, 20)),
+            VideoChoice::CaptureKept(no_prefs())
+        );
+        assert_eq!(
+            decide(None, Err(no_prefs()), || WineVersion::Unknown),
+            VideoChoice::CaptureKept(no_prefs())
+        );
+        assert_eq!(
+            decide(
+                Some(OsStr::new("renderer=gl")),
+                Err(no_prefs()),
+                never_asked
+            ),
+            VideoChoice::CallerRenderer {
+                d3d_config: "renderer=gl".into(),
+                capture: Err(no_prefs())
+            }
+        );
+    }
+
+    #[test]
+    fn only_a_known_wine_before_11_20_keeps_the_default_renderer() {
+        let vulkan = VideoChoice::Vulkan {
+            d3d_config: "renderer=vulkan".into(),
+            capture: off(&[]),
+        };
+        let default = |version: &str, capture| VideoChoice::DefaultRenderer {
+            version: version.into(),
+            capture,
+        };
+        assert_eq!(
+            decide(None, Ok(off(&[])), wine(11, 19)),
+            default("wine-11.19", Ok(off(&[])))
+        );
+        assert_eq!(
+            decide(None, Ok(off(&[])), wine(10, 0)),
+            default("wine-10.0", Ok(off(&[])))
+        );
+        assert_eq!(decide(None, Ok(off(&[])), wine(11, 20)), vulkan);
+        assert_eq!(decide(None, Ok(off(&[])), wine(12, 0)), vulkan);
+        assert_eq!(decide(None, Ok(off(&[])), || WineVersion::Unknown), vulkan);
+        assert_eq!(
+            decide(None, Err(no_prefs()), wine(11, 0)),
+            default("wine-11.0", Err(no_prefs())),
+            "before 11.20 the renderer does not depend on Video Screenshots"
+        );
+    }
+
+    #[test]
+    fn wine_version_reads_the_two_numbers_after_wine() {
+        let release = |major, minor, text: &str| WineVersion::Release {
+            major,
+            minor,
+            text: text.into(),
+        };
+        assert_eq!(
+            WineVersion::parse("wine-11.20 (Staging)\n"),
+            release(11, 20, "wine-11.20")
+        );
+        assert_eq!(
+            WineVersion::parse("wine-10.0 (Ubuntu 10.0~repack-12ubuntu1)\n"),
+            release(10, 0, "wine-10.0")
+        );
+        assert_eq!(
+            WineVersion::parse("wine-10.0-rc3\n"),
+            release(10, 0, "wine-10.0-rc3")
+        );
+        assert_eq!(
+            WineVersion::parse("wine-9.21\n"),
+            release(9, 21, "wine-9.21")
+        );
+        for unknown in [
+            "",
+            "wine-11\n",
+            "wine-.5\n",
+            "wine-11.x\n",
+            "Proton 9.0\n",
+            "11.20\n",
+        ] {
+            assert_eq!(
+                WineVersion::parse(unknown),
+                WineVersion::Unknown,
+                "{unknown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_choice_prints_its_line_and_gives_wine_the_same_renderer() {
+        let file = PathBuf::from("/home/me/a/Zwift/prefs.xml");
+        let not_prefs = CaptureKept::NotPrefs {
+            file: file.clone(),
+            reason: "the root is not ZWIFT".into(),
+        };
+        let io = CaptureKept::Io {
+            file,
+            cause: "Permission denied (os error 13)".into(),
+        };
+        let table = [
+            (
+                VideoChoice::Vulkan {
+                    d3d_config: "renderer=vulkan".into(),
+                    capture: off(&[]),
+                },
+                "Vulkan renderer for the video decoder, Video Screenshots off",
+                Some("renderer=vulkan"),
+            ),
+            (
+                VideoChoice::Vulkan {
+                    d3d_config: "csmt=0,renderer=vulkan".into(),
+                    capture: off(&["/home/me/a/Zwift/prefs.xml", "/home/me/b/Zwift/prefs.xml"]),
+                },
+                "Vulkan renderer for the video decoder, Video Screenshots switched off in \
+                 /home/me/a/Zwift/prefs.xml, /home/me/b/Zwift/prefs.xml",
+                Some("csmt=0,renderer=vulkan"),
+            ),
+            (
+                VideoChoice::CallerRenderer {
+                    d3d_config: "renderer=gl".into(),
+                    capture: Ok(off(&[])),
+                },
+                "renderer from WINE_D3D_CONFIG (renderer=gl), Video Screenshots off",
+                None,
+            ),
+            (
+                VideoChoice::CallerRenderer {
+                    d3d_config: "renderer=gl".into(),
+                    capture: Err(no_prefs()),
+                },
+                "renderer from WINE_D3D_CONFIG (renderer=gl), Video Screenshots not switched off \
+                 (no /prefix/drive_c/users/*/Documents/Zwift/prefs.xml yet; the game makes it at its first start)",
+                None,
+            ),
+            (
+                VideoChoice::DefaultRenderer {
+                    version: "wine-11.0".into(),
+                    capture: Ok(off(&["/home/me/a/Zwift/prefs.xml"])),
+                },
+                "default renderer (wine-11.0 passes the video check without Vulkan), \
+                 Video Screenshots switched off in /home/me/a/Zwift/prefs.xml",
+                None,
+            ),
+            (
+                VideoChoice::DefaultRenderer {
+                    version: "wine-11.0".into(),
+                    capture: Err(io.clone()),
+                },
+                "default renderer (wine-11.0 passes the video check without Vulkan), \
+                 Video Screenshots not switched off (/home/me/a/Zwift/prefs.xml: Permission denied (os error 13))",
+                None,
+            ),
+            (
+                VideoChoice::CaptureKept(no_prefs()),
+                "off at this start (no /prefix/drive_c/users/*/Documents/Zwift/prefs.xml yet; \
+                 the game makes it at its first start)",
+                None,
+            ),
+            (
+                VideoChoice::CaptureKept(not_prefs),
+                "off (cannot switch off Video Screenshots: /home/me/a/Zwift/prefs.xml is not a Zwift settings file: \
+                 the root is not ZWIFT)",
+                None,
+            ),
+            (
+                VideoChoice::CaptureKept(io),
+                "off (cannot switch off Video Screenshots: /home/me/a/Zwift/prefs.xml: Permission denied (os error 13))",
+                None,
+            ),
+        ];
+        for (choice, line, renderer) in table {
+            let mut command = Command::new("wine");
+            choice.set_renderer(&mut command);
+            let set: Vec<_> = command.get_envs().collect();
+            let expected: Vec<_> = renderer
+                .map(|value| (OsStr::new(D3D_CONFIG_ENV), Some(OsStr::new(value))))
+                .into_iter()
+                .collect();
+            assert_eq!((choice.to_string(), set), (line.to_owned(), expected));
+        }
+    }
 
     /// The shape of a real `prefs.xml` (CRLF, 4-space indent, no XML declaration), with the
     /// personal values replaced.
