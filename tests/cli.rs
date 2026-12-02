@@ -31,6 +31,10 @@ fn account_at(exe: &Path, dirs: &Dirs, args: &[&str]) -> Command {
     let mut command = Command::new(exe);
     command
         .args(args)
+        .env("HOME", dirs.root.path().join("home"))
+        .env("XDG_DATA_HOME", dirs.root.path().join("data"))
+        .env("WINEPREFIX", prefix(dirs))
+        .env_remove("WINE_D3D_CONFIG")
         .env("XDG_CACHE_HOME", dirs.root.path().join("cache"))
         .env("XDG_RUNTIME_DIR", dirs.root.path())
         .env("XDG_STATE_HOME", dirs.root.path().join("state"))
@@ -115,13 +119,23 @@ fn verify_command_exits_non_zero_on_problems() {
     assert_eq!(stdout(&bad), "unchanged.dll: missing\n5 files checked, 1 problems\n");
 }
 
-/// A `$WINE` that prints the program it was asked to run and the first two bytes of that
-/// program, then runs the rest of its arguments with `sh`.
 fn fake_wine(dirs: &Dirs) -> PathBuf {
+    fake_wine_version(dirs, "wine-11.20 (Staging)")
+}
+
+fn fake_wine_version(dirs: &Dirs, version: &str) -> PathBuf {
     let path = dirs.root.path().join("wine");
-    fs::write(&path, "#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$(head -c 2 \"$1\")\"\nshift\nexec sh \"$@\"\n").unwrap();
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; exit; fi\n\
+         printf '%s %s\\n' \"$1\" \"$(head -c 2 \"$1\")\"\nshift\nexec sh \"$@\"\n"
+    );
+    fs::write(&path, script).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     path
+}
+
+fn prefix(dirs: &Dirs) -> PathBuf {
+    dirs.root.path().join("prefix")
 }
 
 /// The first line that `fake_wine` prints when `launch` runs the game through the stub.
@@ -257,10 +271,10 @@ fn launch_keeps_a_wineprefix_from_the_environment() {
     let cdn = FakeCdn::start(Release { version: "1.0.1", files: &[("ZwiftApp.exe", script)] });
     let dirs = binary_dirs();
     binary(&dirs, &["install", "--base-url", &cdn.base_url]).output().unwrap();
-    let output =
-        binary(&dirs, &["launch"]).env("WINE", fake_wine(&dirs)).env("WINEPREFIX", "/opt/my-prefix").output().unwrap();
+    let mine = dirs.root.path().join("my-prefix");
+    let output = binary(&dirs, &["launch"]).env("WINE", fake_wine(&dirs)).env("WINEPREFIX", &mine).output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(stdout(&output), format!("{}/opt/my-prefix\n", stub_line(&dirs)));
+    assert_eq!(stdout(&output), format!("{}{}\n", stub_line(&dirs), mine.display()));
 }
 
 #[test]
@@ -416,6 +430,205 @@ fn launch_never_passes_a_token_from_the_callers_environment() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(stdout(&output), format!("{}token=unset\n", stub_line(&dirs)));
     assert_no_secret(&output);
+}
+
+const RENDERER_GAME: &[u8] = b"printf 'd3d=%s\\n' \"${WINE_D3D_CONFIG-unset}\"\n";
+
+fn installed_renderer_game() -> (FakeCdn, Dirs) {
+    let cdn = FakeCdn::start(Release { version: "1.0.1", files: &[("ZwiftApp.exe", RENDERER_GAME)] });
+    let dirs = binary_dirs();
+    binary(&dirs, &["install", "--base-url", &cdn.base_url]).output().unwrap();
+    (cdn, dirs)
+}
+
+fn prefs_file_of(dirs: &Dirs, user: &str) -> PathBuf {
+    prefix(dirs).join("drive_c/users").join(user).join("Documents/Zwift/prefs.xml")
+}
+
+fn prefs_file(dirs: &Dirs) -> PathBuf {
+    prefs_file_of(dirs, "rider")
+}
+
+fn prefs(capture: &str) -> Vec<u8> {
+    format!(
+        "<ZWIFT>\r\n    <CONFIG>\r\n        <EMAIL>rider@example.com</EMAIL>\r\n        \
+         <VIDEO_CAPTURE_ENABLED_DEFAULT>1</VIDEO_CAPTURE_ENABLED_DEFAULT>\r\n        \
+         <VIDEO_CAPTURE_ENABLED>{capture}</VIDEO_CAPTURE_ENABLED>\r\n    </CONFIG>\r\n</ZWIFT>\r\n"
+    )
+    .into_bytes()
+}
+
+fn launch_output(dirs: &Dirs, wine: &Path) -> Output {
+    let output = binary(dirs, &["launch"]).env("WINE", wine).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    output
+}
+
+fn video_line(output: &Output) -> String {
+    let stderr = stderr(output);
+    let lines: Vec<&str> = stderr.lines().filter(|line| line.starts_with("video: ")).collect();
+    assert_eq!(lines.len(), 1, "{stderr}");
+    lines[0].to_owned()
+}
+
+fn inode_and_mtime(path: &Path) -> (u64, std::time::SystemTime) {
+    let meta = fs::metadata(path).unwrap();
+    (std::os::unix::fs::MetadataExt::ino(&meta), meta.modified().unwrap())
+}
+
+#[test]
+fn launch_gives_wine_the_vulkan_renderer_and_switches_off_video_capture() {
+    let (_cdn, dirs) = installed_renderer_game();
+    write(&prefs_file(&dirs), &prefs("1"));
+    let output = launch_output(&dirs, &fake_wine(&dirs));
+    assert_eq!(stdout(&output), format!("{}d3d=renderer=vulkan\n", stub_line(&dirs)));
+    assert_eq!(fs::read(prefs_file(&dirs)).unwrap(), prefs("0"));
+    assert_eq!(
+        video_line(&output),
+        format!(
+            "video: Vulkan renderer for the video decoder, Video Screenshots switched off in {}",
+            prefs_file(&dirs).display()
+        )
+    );
+}
+
+#[test]
+fn a_second_launch_does_not_write_prefs_xml_again() {
+    let (_cdn, dirs) = installed_renderer_game();
+    write(&prefs_file(&dirs), &prefs("1"));
+    launch_output(&dirs, &fake_wine(&dirs));
+    let written = inode_and_mtime(&prefs_file(&dirs));
+    let output = launch_output(&dirs, &fake_wine(&dirs));
+    assert_eq!(inode_and_mtime(&prefs_file(&dirs)), written, "the file is not written again");
+    assert_eq!(stdout(&output), format!("{}d3d=renderer=vulkan\n", stub_line(&dirs)));
+    assert_eq!(video_line(&output), "video: Vulkan renderer for the video decoder, Video Screenshots off");
+}
+
+#[test]
+fn launch_keeps_a_renderer_and_the_other_keys_from_the_callers_environment() {
+    let (_cdn, dirs) = installed_renderer_game();
+    write(&prefs_file(&dirs), &prefs("1"));
+    let output = binary(&dirs, &["launch"])
+        .env("WINE", fake_wine(&dirs))
+        .env("WINE_D3D_CONFIG", "renderer=gl")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(stdout(&output), format!("{}d3d=renderer=gl\n", stub_line(&dirs)));
+    assert_eq!(fs::read(prefs_file(&dirs)).unwrap(), prefs("0"), "Video Screenshots is off all the same");
+    assert_eq!(
+        video_line(&output),
+        format!(
+            "video: renderer from WINE_D3D_CONFIG (renderer=gl), Video Screenshots switched off in {}",
+            prefs_file(&dirs).display()
+        )
+    );
+
+    let output =
+        binary(&dirs, &["launch"]).env("WINE", fake_wine(&dirs)).env("WINE_D3D_CONFIG", "csmt=0").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(stdout(&output), format!("{}d3d=csmt=0,renderer=vulkan\n", stub_line(&dirs)));
+}
+
+#[test]
+fn launch_before_the_first_game_start_leaves_the_renderer_alone_and_makes_no_prefs_xml() {
+    let (_cdn, dirs) = installed_renderer_game();
+    let documents = prefix(&dirs).join("drive_c/users/rider/Documents");
+    fs::create_dir_all(&documents).unwrap();
+    let output = launch_output(&dirs, &fake_wine(&dirs));
+    assert_eq!(stdout(&output), format!("{}d3d=unset\n", stub_line(&dirs)));
+    assert_eq!(fs::read_dir(&documents).unwrap().count(), 0, "launch makes no file and no dir");
+    assert_eq!(
+        video_line(&output),
+        format!(
+            "video: off at this start (no {}/drive_c/users/*/Documents/Zwift/prefs.xml yet; \
+             the game makes it at its first start)",
+            prefix(&dirs).display()
+        )
+    );
+}
+
+#[test]
+fn launch_with_a_cut_off_prefs_xml_changes_nothing_and_starts_the_game() {
+    let (_cdn, dirs) = installed_renderer_game();
+    let full = prefs("1");
+    let cut_off = &full[..full.len() / 2];
+    write(&prefs_file(&dirs), cut_off);
+    let output = launch_output(&dirs, &fake_wine(&dirs));
+    assert_eq!(stdout(&output), format!("{}d3d=unset\n", stub_line(&dirs)));
+    assert_eq!(fs::read(prefs_file(&dirs)).unwrap(), cut_off);
+    let line = video_line(&output);
+    let expected = format!(
+        "video: off (cannot switch off Video Screenshots: {} is not a Zwift settings file: ",
+        prefs_file(&dirs).display()
+    );
+    assert!(line.starts_with(&expected), "{line}");
+}
+
+#[test]
+fn launch_with_a_wine_before_11_20_keeps_the_default_renderer_and_says_why() {
+    let (_cdn, dirs) = installed_renderer_game();
+    write(&prefs_file(&dirs), &prefs("1"));
+    let output = launch_output(&dirs, &fake_wine_version(&dirs, "wine-11.0 (Staging)"));
+    assert_eq!(stdout(&output), format!("{}d3d=unset\n", stub_line(&dirs)));
+    assert_eq!(fs::read(prefs_file(&dirs)).unwrap(), prefs("0"));
+    assert_eq!(
+        video_line(&output),
+        format!(
+            "video: default renderer (wine-11.0 passes the video check without Vulkan), \
+             Video Screenshots switched off in {}",
+            prefs_file(&dirs).display()
+        )
+    );
+}
+
+#[test]
+fn launch_writes_prefs_xml_through_the_documents_link() {
+    let (_cdn, dirs) = installed_renderer_game();
+    let home_documents = dirs.root.path().join("home/Documents");
+    write(&home_documents.join("Zwift/prefs.xml"), &prefs("1"));
+    let link = prefix(&dirs).join("drive_c/users/rider/Documents");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&home_documents, &link).unwrap();
+    let output = launch_output(&dirs, &fake_wine(&dirs));
+    assert_eq!(stdout(&output), format!("{}d3d=renderer=vulkan\n", stub_line(&dirs)));
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link stays a link");
+    assert_eq!(fs::read(home_documents.join("Zwift/prefs.xml")).unwrap(), prefs("0"));
+    let names: Vec<_> = fs::read_dir(home_documents.join("Zwift")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, ["prefs.xml"], "no tmp file stays");
+}
+
+#[test]
+fn launch_switches_off_video_capture_for_each_user_of_the_prefix_but_public() {
+    let (_cdn, dirs) = installed_renderer_game();
+    for user in ["rider", "steamuser", "Public"] {
+        write(&prefs_file_of(&dirs, user), &prefs("1"));
+    }
+    let output = launch_output(&dirs, &fake_wine(&dirs));
+    assert_eq!(stdout(&output), format!("{}d3d=renderer=vulkan\n", stub_line(&dirs)));
+    assert_eq!(fs::read(prefs_file_of(&dirs, "rider")).unwrap(), prefs("0"));
+    assert_eq!(fs::read(prefs_file_of(&dirs, "steamuser")).unwrap(), prefs("0"));
+    assert_eq!(fs::read(prefs_file_of(&dirs, "Public")).unwrap(), prefs("1"));
+    assert_eq!(
+        video_line(&output),
+        format!(
+            "video: Vulkan renderer for the video decoder, Video Screenshots switched off in {}, {}",
+            prefs_file_of(&dirs, "rider").display(),
+            prefs_file_of(&dirs, "steamuser").display()
+        )
+    );
+}
+
+#[test]
+fn launch_without_an_install_prints_no_video_line_and_does_not_write_prefs_xml() {
+    let dirs = binary_dirs();
+    write(&prefs_file(&dirs), &prefs("1"));
+    let before = inode_and_mtime(&prefs_file(&dirs));
+    let output = binary(&dirs, &["launch"]).env("WINE", fake_wine(&dirs)).output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(!stderr(&output).contains("video: "), "{}", stderr(&output));
+    assert_eq!(fs::read(prefs_file(&dirs)).unwrap(), prefs("1"));
+    assert_eq!(inode_and_mtime(&prefs_file(&dirs)), before);
 }
 
 const R1: &str = "refresh-token-1";

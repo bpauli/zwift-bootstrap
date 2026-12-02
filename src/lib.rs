@@ -26,6 +26,7 @@
 //! - `keycloak` the Zwift login server: the token and logout requests, the redirect
 //! - `login`    the session of the user: what `launch` gives the game, `login`, `logout`
 //! - `login_window` the process boundary to the web view helper `zwift-bootstrap-login`
+//! - `video`    video routes: the Direct3D renderer of Wine and Video Screenshots in `prefs.xml`
 //! - this file  the public surface, `verify`, `launch`
 
 pub mod ble;
@@ -40,10 +41,11 @@ mod net;
 mod parallel;
 mod plan;
 mod sync;
+mod video;
 mod wire;
 
 use std::convert::Infallible;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::num::NonZeroUsize;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -54,6 +56,7 @@ use disk::{Inspection, LocalState, Pending};
 pub use graphics::{GpuTest, GraphicsChoice, GraphicsSetting, Profile};
 pub use login::{DEFAULT_AUTH_URL, Fallback, Login, LoginChoice, LoginConfig, LogoutOutcome};
 pub use model::{Checksum, Crc32, PathRejection, RelPath, Version};
+pub use video::{CaptureKept, CaptureOff, D3D_CONFIG_ENV, VideoChoice};
 
 pub const DEFAULT_BASE_URL: &str = "https://cdn.zwift.com/gameassets/Zwift_Updates_Root/";
 pub const LAUNCHER_VERSION: &str = "1.2.0";
@@ -79,6 +82,18 @@ pub const BLE_SOCKET_ENV: &str = "ZWIFT_BLE_SOCKET";
 /// The launcher stub appends the value of this variable unchanged as `--token=` and removes
 /// the variable before it starts the game.
 pub const TOKEN_ENV: &str = "ZWIFT_BOOTSTRAP_TOKEN";
+
+/// The Wine that `launch` starts the game with.
+pub struct Wine {
+    /// `$WINE`.
+    pub command: OsString,
+    /// `$WINEPREFIX`. `launch` gives it to the game and edits the settings file of the game in
+    /// it. `launch` never makes a file or a dir in it.
+    pub prefix: PathBuf,
+    /// The `WINE_D3D_CONFIG` of the caller. `None` when it is not set or empty. The game gets
+    /// the same environment.
+    pub d3d_config: Option<OsString>,
+}
 
 pub struct Config {
     pub install_dir: PathBuf,
@@ -169,6 +184,8 @@ pub enum Event {
     Graphics(GraphicsChoice),
     /// From `launch`, once, before the game starts.
     Login(LoginChoice),
+    /// From `launch`, once, before the game starts.
+    Video(VideoChoice),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,15 +287,16 @@ impl Bootstrapper {
     /// `ZwiftAppDev.exe` when present. `ble_socket`: where `ble::serve` listens, passed to
     /// the game in `BLE_SOCKET_ENV`.
     ///
-    /// An invalid install opens no login window. Reports `Event::Login` and `Event::Graphics`.
+    /// An invalid install opens no login window. Reports `Event::Login`, `Event::Graphics`
+    /// and `Event::Video`. For video routes it switches off Video Screenshots in the settings
+    /// file of the game and gives Wine the Vulkan renderer when Wine needs it (`video`).
     /// With a token from `login` the stub gets it in `TOKEN_ENV`. With no token, `TOKEN_ENV`
     /// is removed, so the stub adds no `--token=` and the game shows its own login screen.
     /// Never an empty value: the game then tries a token login with no credentials and shows
     /// a login error at start.
     pub fn launch(
         &self,
-        wine: &OsStr,
-        wine_prefix: &Path,
+        wine: &Wine,
         ble_socket: Option<&Path>,
         login: &Login,
         extra: &[OsString],
@@ -299,12 +317,15 @@ impl Bootstrapper {
         let stub = self.install_launcher_stub()?;
         let choice = graphics::apply(&self.layout, &manifest, gpu_test::run)?;
         on_event(Event::Graphics(choice));
+        let video = video::apply(wine);
         let exe = if self.layout.install.join("ZwiftAppDev.exe").is_file() {
             "ZwiftAppDev.exe"
         } else {
             "ZwiftApp.exe"
         };
-        let mut command = Command::new(wine);
+        let mut command = Command::new(&wine.command);
+        video.set_renderer(&mut command);
+        on_event(Event::Video(video));
         match token {
             Some(token) => command.env(TOKEN_ENV, token.as_json()),
             None => command.env_remove(TOKEN_ENV),
@@ -317,10 +338,10 @@ impl Bootstrapper {
             .arg(exe)
             .arg(format!("--launcher_version={LAUNCHER_VERSION}"))
             .args(extra)
-            .env("WINEPREFIX", wine_prefix)
+            .env("WINEPREFIX", &wine.prefix)
             .current_dir(&self.layout.install)
             .exec();
-        Err(Error::Io { path: PathBuf::from(wine), source: error })
+        Err(Error::Io { path: PathBuf::from(&wine.command), source: error })
     }
 
     /// Windows loads DLLs from the application dir first. A sync deletes only files that a

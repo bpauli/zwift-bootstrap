@@ -69,6 +69,7 @@ section = "games"
 priority = "optional"
 depends = "$auto, libcap2-bin"
 suggests = "wine, libnotify-bin"
+recommends = "gstreamer1.0-plugins-bad, gstreamer1.0-libav"
 maintainer-scripts = "debian/"
 assets = [
     ["target/release/zwift-bootstrap", "usr/bin/", "755"],

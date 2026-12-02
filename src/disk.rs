@@ -342,6 +342,24 @@ pub(crate) fn write_secret(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     replace(dest, &tmp, file, bytes)
 }
 
+/// Symlinks are resolved first, so a link stays a link and the file it points to changes.
+/// The `Documents` dir of a Wine prefix is usually a link to `~/Documents`. The tmp file is
+/// next to the real file, so the rename stays on one filesystem.
+pub(crate) fn rewrite(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let real = fs::canonicalize(file)?;
+    let mode = fs::metadata(&real)?.permissions();
+    let mut tmp = real.as_os_str().to_owned();
+    tmp.push(".zwift-bootstrap.tmp");
+    let tmp = PathBuf::from(tmp);
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let new = File::options().write(true).create_new(true).open(&tmp)?;
+    new.set_permissions(mode)?;
+    replace(&real, &tmp, new, bytes)
+}
+
 fn replace(dest: &Path, tmp: &Path, mut file: File, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
@@ -431,6 +449,31 @@ mod tests {
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!((fs::read(&dest).unwrap(), mode(&dest), mode(&parent)), (b"secret".to_vec(), 0o600, 0o700));
         assert!(!parent.join("session.json.tmp").exists());
+    }
+
+    #[test]
+    fn rewrite_keeps_the_link_and_the_mode_and_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("Documents");
+        fs::create_dir(&real_dir).unwrap();
+        let real = real_dir.join("prefs.xml");
+        fs::write(&real, "old").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        fs::write(real_dir.join("prefs.xml.zwift-bootstrap.tmp"), "crashed run").unwrap();
+        let link = dir.path().join("linked-prefs.xml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        rewrite(&link, b"new").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link stays a link");
+        assert_eq!(fs::read(&real).unwrap(), b"new");
+        assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o7777, 0o640);
+        let mut names: Vec<_> = fs::read_dir(&real_dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["prefs.xml"], "no tmp file stays");
+
+        let missing = real_dir.join("missing.xml");
+        assert_eq!(rewrite(&missing, b"new").unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!missing.exists());
     }
 
     #[test]

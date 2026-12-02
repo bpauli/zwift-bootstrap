@@ -53,6 +53,12 @@ body:
         - Not tried
         - Work
         - Do not work
+  - type: input
+    id: video-line
+    attributes:
+      label: Video line
+      description: The `video:` line that `zwift-bootstrap launch` writes.
+      placeholder: "video: Vulkan renderer for the video decoder, Video Screenshots off"
   - type: textarea
     id: problems
     attributes:

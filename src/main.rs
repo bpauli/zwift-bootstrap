@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand};
 use zwift_bootstrap::{
-    Bootstrapper, Config, Error, Event, GraphicsSetting, Login, LoginChoice, LoginConfig, LogoutOutcome, Phase,
-    ProblemKind, Status, SyncMode, SyncOutcome, Tally,
+    Bootstrapper, Config, D3D_CONFIG_ENV, Error, Event, GraphicsSetting, Login, LoginChoice, LoginConfig,
+    LogoutOutcome, Phase, ProblemKind, Status, SyncMode, SyncOutcome, Tally, Wine,
 };
 
 /// For the commands without `--jobs`. Only `verify` runs a pool with it.
@@ -45,7 +45,9 @@ enum Command {
     /// (default $XDG_DATA_HOME/zwift-wine). Gives the game a token of the kept Zwift session,
     /// or opens the login window when there is no session. Writes the ANT+ and Bluetooth LE
     /// shims next to it, writes the graphics profile and starts the Bluetooth LE bridge for
-    /// the game.
+    /// the game. For video routes, it switches off Video Screenshots in each
+    /// drive_c/users/*/Documents/Zwift/prefs.xml of the prefix, and from Wine 11.20 it sets
+    /// WINE_D3D_CONFIG=renderer=vulkan, unless WINE_D3D_CONFIG already names a renderer.
     Launch {
         #[command(flatten)]
         common: Common,
@@ -154,16 +156,19 @@ fn run(command: Command, progress: &mut Progress) -> Result<ExitCode, Error> {
             Ok(if report.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         Command::Launch { common, account, extra } => {
-            let wine = env::var_os("WINE").filter(|w| !w.is_empty()).unwrap_or_else(|| "wine".into());
-            let wine_prefix = env::var_os("WINEPREFIX")
-                .filter(|p| !p.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or_else(|| xdg_dir("XDG_DATA_HOME", ".local/share").join("zwift-wine"));
+            let wine = Wine {
+                command: env::var_os("WINE").filter(|w| !w.is_empty()).unwrap_or_else(|| "wine".into()),
+                prefix: env::var_os("WINEPREFIX")
+                    .filter(|p| !p.is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| xdg_dir("XDG_DATA_HOME", ".local/share").join("zwift-wine")),
+                d3d_config: env::var_os(D3D_CONFIG_ENV).filter(|c| !c.is_empty()),
+            };
             let bootstrapper = open(&common, FIXED_JOBS)?;
             let login = login(&account)?;
             let ble_socket = start_ble_bridge();
             let on_event = &mut |event| progress.on_event(event);
-            match bootstrapper.launch(&wine, &wine_prefix, ble_socket.as_deref(), &login, &extra, on_event)? {}
+            match bootstrapper.launch(&wine, ble_socket.as_deref(), &login, &extra, on_event)? {}
         }
         Command::Login(account) => {
             let choice = login(&account)?.log_in(&mut |event| progress.on_event(event));
@@ -372,6 +377,7 @@ impl Progress {
             Event::Warning(text) => self.note(&format!("warning: {text}")),
             Event::Graphics(choice) => self.note(&format!("graphics: {choice}")),
             Event::Login(choice) => self.note(&format!("login: {choice}")),
+            Event::Video(choice) => self.note(&format!("video: {choice}")),
         }
     }
 
