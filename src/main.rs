@@ -1,5 +1,6 @@
 //! The shell: argv and environment in, library calls, text out, exit code.
-//! Owns the XDG defaults, the progress line and the progress window (window.rs).
+//! Owns the XDG defaults, the helper paths, the progress line and the progress window
+//! (window.rs).
 //! No protocol knowledge.
 
 mod window;
@@ -15,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand};
 use zwift_bootstrap::{
-    Bootstrapper, Config, Error, Event, GraphicsSetting, Phase, ProblemKind, Status, SyncMode, SyncOutcome, Tally,
+    Bootstrapper, Config, Error, Event, GraphicsSetting, Login, LoginChoice, LoginConfig, LogoutOutcome, Phase,
+    ProblemKind, Status, SyncMode, SyncOutcome, Tally,
 };
 
 /// For the commands without `--jobs`. Only `verify` runs a pool with it.
@@ -40,14 +42,23 @@ enum Command {
     /// Runs on 8 threads; the fixed command surface gives it no --jobs.
     Verify(Common),
     /// Run ZwiftApp.exe through $WINE (default `wine`) in $WINEPREFIX
-    /// (default $XDG_DATA_HOME/zwift-wine). Writes the ANT+ and Bluetooth LE shims next to
-    /// it, writes the graphics profile and starts the Bluetooth LE bridge for the game.
+    /// (default $XDG_DATA_HOME/zwift-wine). Gives the game a token of the kept Zwift session,
+    /// or opens the login window when there is no session. Writes the ANT+ and Bluetooth LE
+    /// shims next to it, writes the graphics profile and starts the Bluetooth LE bridge for
+    /// the game.
     Launch {
         #[command(flatten)]
         common: Common,
+        #[command(flatten)]
+        account: Account,
         #[arg(last = true)]
         extra: Vec<OsString>,
     },
+    /// Log in to Zwift without a game start. Opens the login window when there is no valid
+    /// session. Exit 1 when there is no session after it.
+    Login(Account),
+    /// End the Zwift session at the login server and delete it from this computer.
+    Logout(Account),
     /// Show the graphics profile that `launch` writes, or set it. `auto` (the default) picks
     /// the profile from a GPU test before each start.
     Graphics {
@@ -65,6 +76,13 @@ struct Common {
     dir: Option<PathBuf>,
     #[arg(long, default_value = zwift_bootstrap::DEFAULT_BASE_URL)]
     base_url: String,
+}
+
+#[derive(Args)]
+struct Account {
+    /// The Zwift login server. Only for tests.
+    #[arg(long, default_value = zwift_bootstrap::DEFAULT_AUTH_URL, hide = true)]
+    auth_url: String,
 }
 
 #[derive(Args)]
@@ -97,8 +115,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// Exit codes: 0 ok or up to date, 1 `verify` found problems, 2 any error, 130 cancelled in
-/// the progress window.
+/// Exit codes: 0 ok or up to date, 1 `verify` found problems or `login` has no session,
+/// 2 any error, 130 cancelled in the progress window.
 fn run(command: Command, progress: &mut Progress) -> Result<ExitCode, Error> {
     match command {
         Command::Check(common) => {
@@ -138,16 +156,37 @@ fn run(command: Command, progress: &mut Progress) -> Result<ExitCode, Error> {
             println!("{} files checked, {} problems", report.checked, report.problems.len());
             Ok(if report.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
-        Command::Launch { common, extra } => {
+        Command::Launch { common, account, extra } => {
             let wine = env::var_os("WINE").filter(|w| !w.is_empty()).unwrap_or_else(|| "wine".into());
             let wine_prefix = env::var_os("WINEPREFIX")
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| xdg_dir("XDG_DATA_HOME", ".local/share").join("zwift-wine"));
             let bootstrapper = open(&common, FIXED_JOBS)?;
+            let login = login(&account)?;
             let ble_socket = start_ble_bridge();
             let on_event = &mut |event| progress.on_event(event);
-            match bootstrapper.launch(&wine, &wine_prefix, ble_socket.as_deref(), &extra, on_event)? {}
+            match bootstrapper.launch(&wine, &wine_prefix, ble_socket.as_deref(), &login, &extra, on_event)? {}
+        }
+        Command::Login(account) => {
+            let choice = login(&account)?.log_in(&mut |event| progress.on_event(event));
+            progress.end_line();
+            match choice {
+                LoginChoice::Refreshed => println!("logged in (session refreshed)"),
+                LoginChoice::LoggedIn => println!("logged in"),
+                LoginChoice::GameLoginScreen(fallback) => {
+                    println!("not logged in ({fallback})");
+                    return Ok(ExitCode::from(1));
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Logout(account) => {
+            match login(&account)?.logout()? {
+                LogoutOutcome::LoggedOut => println!("logged out"),
+                LogoutOutcome::NotLoggedIn => println!("not logged in"),
+            }
+            Ok(ExitCode::SUCCESS)
         }
         Command::Graphics { common, setting } => {
             let bootstrapper = open(&common, FIXED_JOBS)?;
@@ -158,6 +197,20 @@ fn run(command: Command, progress: &mut Progress) -> Result<ExitCode, Error> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// The session in `$XDG_STATE_HOME/zwift-bootstrap/session.json`, else
+/// `~/.local/state/zwift-bootstrap/session.json`. The login window is the file
+/// `zwift-bootstrap-login` next to this binary.
+fn login(account: &Account) -> Result<Login, Error> {
+    let login_window = env::current_exe()
+        .map(|exe| exe.with_file_name("zwift-bootstrap-login"))
+        .unwrap_or_else(|_| PathBuf::from("zwift-bootstrap-login"));
+    Login::new(LoginConfig {
+        session_file: xdg_dir("XDG_STATE_HOME", ".local/state").join("zwift-bootstrap").join("session.json"),
+        auth_url: account.auth_url.clone(),
+        login_window,
+    })
 }
 
 fn start_ble_bridge() -> Option<PathBuf> {
@@ -324,6 +377,7 @@ impl Progress {
             Event::Retry { path, attempt, cause } => self.note(&format!("retry {attempt} {path}: {cause}")),
             Event::Warning(text) => self.note(&format!("warning: {text}")),
             Event::Graphics(choice) => self.note(&format!("graphics: {choice}")),
+            Event::Login(choice) => self.note(&format!("login: {choice}")),
         }
     }
 

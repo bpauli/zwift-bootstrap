@@ -22,14 +22,22 @@ fn binary(dirs: &Dirs, args: &[&str]) -> Command {
 }
 
 fn binary_at(exe: &Path, dirs: &Dirs, args: &[&str]) -> Command {
+    let mut command = account_at(exe, dirs, &args[..1]);
+    command.arg("--dir").arg(&dirs.install).args(&args[1..]);
+    command
+}
+
+/// For `login` and `logout`, which have no `--dir`. No display, so a real login window
+/// answers `no-display` and never opens.
+fn account_at(exe: &Path, dirs: &Dirs, args: &[&str]) -> Command {
     let mut command = Command::new(exe);
     command
-        .arg(args[0])
-        .arg("--dir")
-        .arg(&dirs.install)
-        .args(&args[1..])
+        .args(args)
         .env("XDG_CACHE_HOME", dirs.root.path().join("cache"))
         .env("XDG_RUNTIME_DIR", dirs.root.path())
+        .env("XDG_STATE_HOME", dirs.root.path().join("state"))
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
         .stdin(Stdio::null());
     command
 }
@@ -189,14 +197,11 @@ fn launch_without_the_ble_helper_next_to_the_binary_starts_the_game_without_blue
     let cdn = FakeCdn::start(Release { version: "1.0.1", files: &[("ZwiftApp.exe", script)] });
     let dirs = binary_dirs();
     binary(&dirs, &["install", "--base-url", &cdn.base_url]).output().unwrap();
-    let alone = dirs.root.path().join("alone");
-    fs::create_dir(&alone).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_zwift-bootstrap"), alone.join("zwift-bootstrap")).unwrap();
-    let output =
-        binary_at(&alone.join("zwift-bootstrap"), &dirs, &["launch"]).env("WINE", fake_wine(&dirs)).output().unwrap();
+    let alone = Alone::new();
+    let output = binary_at(&alone.exe, &dirs, &["launch"]).env("WINE", fake_wine(&dirs)).output().unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(stdout(&output), format!("{}\n", stub_line(&dirs)), "the game gets no socket");
-    let helper = alone.join("zwift-bootstrap-ble");
+    let helper = alone.exe.with_file_name("zwift-bootstrap-ble");
     assert!(stderr(&output).contains(&format!("cannot start {}", helper.display())), "{}", stderr(&output));
 }
 
@@ -365,4 +370,303 @@ fn launch_never_passes_a_token_from_the_callers_environment() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(stdout(&output), format!("{}token=unset\n", stub_line(&dirs)));
+    assert_no_secret(&output);
+}
+
+const R1: &str = "refresh-token-1";
+const A2: &str = "access-token-2";
+const R2: &str = "refresh-token-2";
+const C1: &str = "login-code-1";
+const SECRETS: [&str; 5] = [R1, A2, R2, C1, "stale-token-value"];
+
+/// Only the game's `token=` line may show a token. Nothing that zwift-bootstrap writes may.
+fn assert_no_secret(output: &Output) {
+    let ours: Vec<String> = stdout(output).lines().filter(|l| !l.starts_with("token=")).map(str::to_owned).collect();
+    let stderr = stderr(output);
+    for secret in SECRETS {
+        assert!(!stderr.contains(secret), "{secret} on stderr: {stderr}");
+        assert!(!ours.iter().any(|line| line.contains(secret)), "{secret} on stdout: {ours:?}");
+    }
+}
+
+/// A hard link of the binary in its own dir, so that a test controls what is next to it.
+/// The dir is in the target dir, so a hard link works and the large debug binary is not copied.
+struct Alone {
+    _dir: tempfile::TempDir,
+    exe: PathBuf,
+}
+
+impl Alone {
+    fn new() -> Alone {
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        let exe = dir.path().join("zwift-bootstrap");
+        let original = env!("CARGO_BIN_EXE_zwift-bootstrap");
+        fs::hard_link(original, &exe).or_else(|_| fs::copy(original, &exe).map(drop)).unwrap();
+        Alone { _dir: dir, exe }
+    }
+
+    /// A `zwift-bootstrap-login` shell script next to the binary. It writes its arguments
+    /// into `zwift-bootstrap-login.args` and prints `line`. `None`: it prints nothing and
+    /// exits with 127, like the dynamic loader when WebKitGTK is missing.
+    fn with_window(line: Option<&str>) -> Alone {
+        let alone = Alone::new();
+        let answer = match line {
+            Some(line) => format!("printf '%s\\n' '{line}'\n"),
+            None => "exit 127\n".to_owned(),
+        };
+        let script = alone.exe.with_file_name("zwift-bootstrap-login");
+        fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n{answer}")).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        alone
+    }
+
+    /// The arguments of the login window, `None` when it did not run.
+    fn window_args(&self) -> Option<Vec<String>> {
+        let text = fs::read_to_string(self.exe.with_file_name("zwift-bootstrap-login.args")).ok()?;
+        Some(text.lines().map(str::to_owned).collect())
+    }
+}
+
+fn session_file(dirs: &Dirs) -> PathBuf {
+    dirs.root.path().join("state/zwift-bootstrap/session.json")
+}
+
+fn write_session(dirs: &Dirs, refresh_token: &str) {
+    write(&session_file(dirs), format!(r#"{{"refresh_token":"{refresh_token}"}}"#).as_bytes());
+}
+
+fn read_session(dirs: &Dirs) -> Option<String> {
+    fs::read_to_string(session_file(dirs)).ok()
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+fn installed_token_game() -> (FakeCdn, Dirs) {
+    let cdn = FakeCdn::start(Release { version: "1.0.1", files: &[("ZwiftApp.exe", TOKEN_GAME)] });
+    let dirs = binary_dirs();
+    binary(&dirs, &["install", "--base-url", &cdn.base_url]).output().unwrap();
+    (cdn, dirs)
+}
+
+fn launch_with(alone: &Alone, dirs: &Dirs, auth_url: &str) -> Output {
+    let output = binary_at(&alone.exe, dirs, &["launch", "--auth-url", auth_url])
+        .env("WINE", fake_wine(dirs))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_no_secret(&output);
+    output
+}
+
+fn login_line(output: &Output) -> String {
+    let stderr = stderr(output);
+    let lines: Vec<&str> = stderr.lines().filter(|line| line.starts_with("login: ")).collect();
+    assert_eq!(lines.len(), 1, "{stderr}");
+    lines[0].to_owned()
+}
+
+fn refresh_request(refresh_token: &str) -> KeycloakRequest {
+    keycloak_request(
+        "token",
+        &[("grant_type", "refresh_token"), ("client_id", "Game_Launcher"), ("refresh_token", refresh_token)],
+    )
+}
+
+fn auth_url(realm: &str) -> String {
+    format!(
+        "{realm}protocol/openid-connect/auth?client_id=Game_Launcher&redirect_uri=http%3A%2F%2Fzwift%2F&login=true&response_type=code"
+    )
+}
+
+#[test]
+fn launch_refreshes_the_kept_session_and_gives_the_game_the_token_response_verbatim() {
+    let (_cdn, dirs) = installed_token_game();
+    let keycloak = FakeKeycloak::start();
+    keycloak.accept_refresh(R1, token_body(A2, R2));
+    write_session(&dirs, R1);
+    let alone = Alone::with_window(Some("closed"));
+    let output = launch_with(&alone, &dirs, &keycloak.url);
+    assert_eq!(stdout(&output), format!("{}token={}\n", stub_line(&dirs), token_body(A2, R2)));
+    assert_eq!(login_line(&output), "login: session refreshed");
+    assert_eq!(keycloak.take_requests(), [refresh_request(R1)]);
+    assert_eq!(alone.window_args(), None, "no window with a valid session");
+    assert_eq!(read_session(&dirs).unwrap(), format!(r#"{{"refresh_token":"{R2}"}}"#));
+    assert_eq!(mode(&session_file(&dirs)), 0o600);
+    assert_eq!(mode(session_file(&dirs).parent().unwrap()), 0o700);
+}
+
+#[test]
+fn launch_with_a_refused_session_logs_in_with_the_window() {
+    let (_cdn, dirs) = installed_token_game();
+    let keycloak = FakeKeycloak::start();
+    keycloak.accept_code(C1, token_body(A2, R2));
+    write_session(&dirs, R1);
+    let alone = Alone::with_window(Some(&format!("redirect http://zwift/?session_state=s1&iss=x&code={C1}")));
+    let output = launch_with(&alone, &dirs, &keycloak.url);
+    assert_eq!(stdout(&output), format!("{}token={}\n", stub_line(&dirs), token_body(A2, R2)));
+    assert_eq!(login_line(&output), "login: logged in with the login window");
+    let redeem = keycloak_request(
+        "token",
+        &[
+            ("grant_type", "authorization_code"),
+            ("client_id", "Game_Launcher"),
+            ("code", C1),
+            ("redirect_uri", "http://zwift/"),
+        ],
+    );
+    assert_eq!(keycloak.take_requests(), [refresh_request(R1), redeem]);
+    assert_eq!(alone.window_args().unwrap(), [auth_url(&keycloak.url), "http://zwift/".to_owned()]);
+    assert_eq!(read_session(&dirs).unwrap(), format!(r#"{{"refresh_token":"{R2}"}}"#));
+    assert_eq!(mode(&session_file(&dirs)), 0o600);
+}
+
+#[test]
+fn launch_after_the_window_was_closed_starts_the_game_with_its_login_screen() {
+    let (_cdn, dirs) = installed_token_game();
+    let keycloak = FakeKeycloak::start();
+    write_session(&dirs, R1);
+    let alone = Alone::with_window(Some("closed"));
+    let output = launch_with(&alone, &dirs, &keycloak.url);
+    assert_eq!(stdout(&output), format!("{}token=unset\n", stub_line(&dirs)));
+    assert_eq!(login_line(&output), "login: game login screen (the login window was closed)");
+    assert!(alone.window_args().is_some());
+    assert_eq!(keycloak.take_requests(), [refresh_request(R1)]);
+    assert_eq!(read_session(&dirs), None, "the refused session is gone");
+}
+
+#[test]
+fn launch_keeps_the_session_and_opens_no_window_when_the_login_server_does_not_answer() {
+    let (_cdn, dirs) = installed_token_game();
+    let failing = FakeKeycloak::start();
+    failing.fail_token(503);
+    for url in [closed_url(), failing.url.clone()] {
+        write_session(&dirs, R1);
+        let alone = Alone::with_window(Some("closed"));
+        let output = launch_with(&alone, &dirs, &url);
+        assert_eq!(stdout(&output), format!("{}token=unset\n", stub_line(&dirs)), "{url}");
+        let line = login_line(&output);
+        assert!(line.starts_with("login: game login screen (cannot reach the Zwift login server"), "{line}");
+        assert_eq!(alone.window_args(), None, "{url}: the login page cannot load either");
+        assert_eq!(read_session(&dirs).unwrap(), format!(r#"{{"refresh_token":"{R1}"}}"#), "{url}");
+    }
+    assert_eq!(failing.take_requests(), [refresh_request(R1)]);
+}
+
+#[test]
+fn launch_without_a_working_login_window_starts_the_game_with_its_login_screen() {
+    let (_cdn, dirs) = installed_token_game();
+    let keycloak = FakeKeycloak::start();
+    for alone in [Alone::new(), Alone::with_window(None)] {
+        let output = launch_with(&alone, &dirs, &keycloak.url);
+        assert_eq!(stdout(&output), format!("{}token=unset\n", stub_line(&dirs)));
+        let line = login_line(&output);
+        assert!(line.starts_with("login: game login screen (the login window did not start: "), "{line}");
+        assert!(line.contains("WebKitGTK 4.1"), "{line}");
+    }
+}
+
+#[test]
+fn launch_after_an_error_redirect_redeems_no_code() {
+    let (_cdn, dirs) = installed_token_game();
+    let keycloak = FakeKeycloak::start();
+    let alone = Alone::with_window(Some("redirect http://zwift/?error=access_denied&error_description=No%20access"));
+    let output = launch_with(&alone, &dirs, &keycloak.url);
+    assert_eq!(stdout(&output), format!("{}token=unset\n", stub_line(&dirs)));
+    assert_eq!(
+        login_line(&output),
+        "login: game login screen (the Zwift login server refused the login: access_denied, No access)"
+    );
+    assert_eq!(keycloak.take_requests(), []);
+    assert_eq!(read_session(&dirs), None);
+}
+
+#[test]
+fn launch_without_an_install_opens_no_login_window() {
+    let dirs = binary_dirs();
+    let keycloak = FakeKeycloak::start();
+    let alone = Alone::with_window(Some("closed"));
+    let output = binary_at(&alone.exe, &dirs, &["launch", "--auth-url", &keycloak.url]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("run `install` first"), "{}", stderr(&output));
+    assert_eq!(alone.window_args(), None);
+}
+
+#[test]
+fn login_command_logs_in_without_a_game_start() {
+    let dirs = binary_dirs();
+    let keycloak = FakeKeycloak::start();
+    keycloak.accept_code(C1, token_body(A2, R2));
+    let alone = Alone::with_window(Some(&format!("redirect http://zwift/?code={C1}")));
+    let output = account_at(&alone.exe, &dirs, &["login", "--auth-url", &keycloak.url]).output().unwrap();
+    assert_no_secret(&output);
+    assert_eq!((output.status.code(), stdout(&output)), (Some(0), "logged in\n".to_owned()));
+    assert_eq!(read_session(&dirs).unwrap(), format!(r#"{{"refresh_token":"{R2}"}}"#));
+
+    keycloak.accept_refresh(R2, token_body(A2, R2));
+    let output = account_at(&alone.exe, &dirs, &["login", "--auth-url", &keycloak.url]).output().unwrap();
+    assert_no_secret(&output);
+    assert_eq!((output.status.code(), stdout(&output)), (Some(0), "logged in (session refreshed)\n".to_owned()));
+
+    let closed = Alone::with_window(Some("closed"));
+    let output = account_at(&closed.exe, &binary_dirs(), &["login", "--auth-url", &keycloak.url]).output().unwrap();
+    assert_no_secret(&output);
+    assert_eq!(
+        (output.status.code(), stdout(&output)),
+        (Some(1), "not logged in (the login window was closed)\n".to_owned())
+    );
+}
+
+#[test]
+fn logout_ends_the_session_at_the_login_server_then_deletes_it() {
+    let dirs = binary_dirs();
+    let keycloak = FakeKeycloak::start();
+    keycloak.accept_refresh(R1, token_body(A2, R2));
+    write_session(&dirs, R1);
+    let logout = |url: &str| {
+        let output = account_at(Path::new(env!("CARGO_BIN_EXE_zwift-bootstrap")), &dirs, &["logout", "--auth-url", url])
+            .output()
+            .unwrap();
+        assert_no_secret(&output);
+        output
+    };
+
+    let unreachable = logout(&closed_url());
+    assert_eq!(unreachable.status.code(), Some(2));
+    assert!(stderr(&unreachable).contains("cannot reach the Zwift login server"), "{}", stderr(&unreachable));
+    assert!(read_session(&dirs).is_some(), "a rerun can still end the session");
+
+    let output = logout(&keycloak.url);
+    assert_eq!((output.status.code(), stdout(&output)), (Some(0), "logged out\n".to_owned()));
+    let end = keycloak_request("logout", &[("client_id", "Game_Launcher"), ("refresh_token", R1)]);
+    assert_eq!(keycloak.take_requests(), [end]);
+    assert_eq!(read_session(&dirs), None);
+
+    let again = logout(&keycloak.url);
+    assert_eq!((again.status.code(), stdout(&again)), (Some(0), "not logged in\n".to_owned()));
+    assert_eq!(keycloak.take_requests(), []);
+}
+
+/// Needs a display and WebKitGTK 4.1: `xvfb-run -a cargo test --test cli -- --ignored`.
+#[cfg(feature = "login-window")]
+#[test]
+#[ignore = "opens the real login window"]
+fn login_command_catches_the_redirect_in_the_real_login_window() {
+    let dirs = binary_dirs();
+    let keycloak = FakeKeycloak::start();
+    keycloak.redirect_auth(&format!("http://zwift/?session_state=s1&code={C1}"));
+    keycloak.accept_code(C1, token_body(A2, R2));
+    let exe = Path::new(env!("CARGO_BIN_EXE_zwift-bootstrap"));
+    let mut command = account_at(exe, &dirs, &["login", "--auth-url", &keycloak.url]);
+    for display in ["DISPLAY", "WAYLAND_DISPLAY"] {
+        if let Some(value) = std::env::var_os(display) {
+            command.env(display, value);
+        }
+    }
+    let output = command.output().unwrap();
+    assert_no_secret(&output);
+    assert_eq!((output.status.code(), stdout(&output)), (Some(0), "logged in\n".to_owned()), "{}", stderr(&output));
+    assert_eq!(keycloak.take_requests()[0].endpoint, "auth");
+    assert_eq!(read_session(&dirs).unwrap(), format!(r#"{{"refresh_token":"{R2}"}}"#));
 }

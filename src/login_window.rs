@@ -1,8 +1,12 @@
 //! The process boundary to `zwift-bootstrap-login`, the web view helper. The helper shows
 //! one page and writes one `Answer` line on stdout. It knows nothing about Zwift.
 //!
-//! Public because the helper binary writes the line with the same `Answer` type that the
-//! main binary reads, so the two sides cannot drift.
+//! Public because the helper binary writes the line with the same `Answer` type that
+//! `run` reads, so the two sides cannot drift.
+
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 /// The helper's one stdout line.
 #[derive(Debug, PartialEq, Eq)]
@@ -37,6 +41,39 @@ impl Answer {
             None if line == "no-display" => Some(Answer::NoDisplay),
             _ => None,
         }
+    }
+}
+
+pub(crate) enum Outcome {
+    Answer(Answer),
+    /// The helper did not start, or it ended with no valid line (for example exit status
+    /// 127 from the dynamic loader when WebKitGTK is missing).
+    Unavailable(String),
+}
+
+/// Runs `helper <url> <redirect_prefix>` and waits for it. No timeout: a person is at the
+/// window. Never prints the helper's stdout, because a redirect URL holds a login code.
+pub(crate) fn run(helper: &Path, url: &str, redirect_prefix: &str) -> Outcome {
+    let child = Command::new(helper)
+        .arg(url)
+        .arg(redirect_prefix)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) => return Outcome::Unavailable(format!("cannot start {}: {e}", helper.display())),
+    };
+    let mut stdout = String::new();
+    let read = child.stdout.take().map(|out| out.take(64 * 1024).read_to_string(&mut stdout));
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(e) => return Outcome::Unavailable(format!("{}: {e}", helper.display())),
+    };
+    match (read, stdout.lines().next().and_then(Answer::parse)) {
+        (Some(Ok(_)), Some(answer)) => Outcome::Answer(answer),
+        _ => Outcome::Unavailable(format!("{} gave no answer, {status}", helper.display())),
     }
 }
 

@@ -303,6 +303,148 @@ pub fn write(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).unwrap();
 }
 
+/// The Zwift login server: the Keycloak token, logout and auth endpoints of one realm.
+/// Accepts the refresh tokens and codes that a test adds, each with its response body, and
+/// answers anything else with 400 `invalid_grant`. Logs each request with its form fields.
+pub struct FakeKeycloak {
+    /// The realm URL for `--auth-url`.
+    pub url: String,
+    state: Arc<Mutex<KeycloakState>>,
+    server: Arc<tiny_http::Server>,
+}
+
+#[derive(Default)]
+struct KeycloakState {
+    refresh: HashMap<String, String>,
+    codes: HashMap<String, String>,
+    token_status: Option<u16>,
+    /// `Location` of a 302 from the auth endpoint.
+    redirect: Option<String>,
+    requests: Vec<KeycloakRequest>,
+}
+
+/// One request: the endpoint (`token`, `logout` or `auth`) and its form or query fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeycloakRequest {
+    pub endpoint: String,
+    pub fields: BTreeMap<String, String>,
+}
+
+pub fn keycloak_request(endpoint: &str, fields: &[(&str, &str)]) -> KeycloakRequest {
+    let fields = fields.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    KeycloakRequest { endpoint: endpoint.to_owned(), fields }
+}
+
+/// A token response like Keycloak's, with spaces after the colons, so that a parse and
+/// a new serialization would not give the same bytes.
+pub fn token_body(access: &str, refresh: &str) -> String {
+    format!(
+        r#"{{"access_token": "{access}", "expires_in": 21600, "refresh_expires_in": 691200, "refresh_token": "{refresh}", "token_type": "Bearer", "not-before-policy": 0, "session_state": "s1", "scope": "openid"}}"#
+    )
+}
+
+const REALM: &str = "/auth/realms/zwift/";
+
+impl FakeKeycloak {
+    pub fn start() -> FakeKeycloak {
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}{REALM}");
+        let keycloak = FakeKeycloak { url, state: Arc::default(), server: Arc::clone(&server) };
+        let state = Arc::clone(&keycloak.state);
+        thread::spawn(move || {
+            for request in server.incoming_requests() {
+                answer_keycloak(request, &state);
+            }
+        });
+        keycloak
+    }
+    pub fn accept_refresh(&self, refresh_token: &str, body: String) {
+        self.state.lock().unwrap().refresh.insert(refresh_token.to_owned(), body);
+    }
+    pub fn accept_code(&self, code: &str, body: String) {
+        self.state.lock().unwrap().codes.insert(code.to_owned(), body);
+    }
+    /// The token endpoint answers with this status and an empty body.
+    pub fn fail_token(&self, status: u16) {
+        self.state.lock().unwrap().token_status = Some(status);
+    }
+    /// The auth endpoint answers with a 302 to `location`.
+    pub fn redirect_auth(&self, location: &str) {
+        self.state.lock().unwrap().redirect = Some(location.to_owned());
+    }
+    /// Drains the log.
+    pub fn take_requests(&self) -> Vec<KeycloakRequest> {
+        std::mem::take(&mut self.state.lock().unwrap().requests)
+    }
+}
+
+impl Drop for FakeKeycloak {
+    fn drop(&mut self) {
+        self.server.unblock();
+    }
+}
+
+fn form_fields(text: &str) -> BTreeMap<String, String> {
+    let decode = |s: &str| percent_encoding::percent_decode_str(&s.replace('+', " ")).decode_utf8_lossy().into_owned();
+    let field = |pair: &str| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (decode(key), decode(value))
+    };
+    text.split('&').filter(|pair| !pair.is_empty()).map(field).collect()
+}
+
+fn answer_keycloak(mut request: tiny_http::Request, state: &Mutex<KeycloakState>) {
+    let url = request.url().to_owned();
+    let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+    let endpoint = path.strip_prefix(REALM).and_then(|p| p.strip_prefix("protocol/openid-connect/")).unwrap_or(path);
+    let endpoint = endpoint.to_owned();
+    let fields = if *request.method() == tiny_http::Method::Post {
+        let mut body = String::new();
+        request.as_reader().read_to_string(&mut body).unwrap();
+        form_fields(&body)
+    } else {
+        form_fields(query)
+    };
+    let mut state = state.lock().unwrap();
+    state.requests.push(KeycloakRequest { endpoint: endpoint.clone(), fields: fields.clone() });
+    let refused = (400, r#"{"error":"invalid_grant","error_description":"Token is not active"}"#.to_owned());
+    let field = |name: &str| fields.get(name).cloned().unwrap_or_default();
+    let (status, body) = match endpoint.as_str() {
+        "token" => match (state.token_status, field("grant_type").as_str()) {
+            (Some(status), _) => (status, String::new()),
+            (None, "refresh_token") => {
+                state.refresh.get(&field("refresh_token")).map(|b| (200, b.clone())).unwrap_or(refused)
+            }
+            (None, "authorization_code") => state.codes.remove(&field("code")).map(|b| (200, b)).unwrap_or(refused),
+            (None, _) => refused,
+        },
+        "logout" => match state.refresh.remove(&field("refresh_token")) {
+            Some(_) => (204, String::new()),
+            None => refused,
+        },
+        "auth" => match &state.redirect {
+            Some(location) => {
+                let header = tiny_http::Header::from_bytes("Location", location.as_bytes()).unwrap();
+                let _ = request.respond(tiny_http::Response::empty(302).with_header(header));
+                return;
+            }
+            None => (404, String::new()),
+        },
+        _ => (404, String::new()),
+    };
+    let json = tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap();
+    let _ = request.respond(tiny_http::Response::from_string(body).with_status_code(status).with_header(json));
+}
+
+/// A realm URL where a connect is refused, like a computer with no network.
+pub fn closed_url() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    format!("http://127.0.0.1:{port}{REALM}")
+}
+
 pub const A: Release = Release {
     version: "1.0.1",
     files: &[
