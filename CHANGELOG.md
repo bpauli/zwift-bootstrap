@@ -4,6 +4,8 @@ All notable changes to zwift-bootstrap are in this file. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-02
+
 ### Added
 
 - `launch` logs in to Zwift for the game, so the game no longer asks for the password at each start (issue #8). At the first start, a "Zwift login" window shows the Zwift login page. After the login, zwift-bootstrap keeps one refresh token in `$XDG_STATE_HOME/zwift-bootstrap/session.json` (mode 0600) and gives the game a new token at each start, like the official launcher. zwift-bootstrap never sees the password. When there is no display, no WebKitGTK 4.1 or no network, or when the user closes the window, the game shows its own login screen as before. `launch` writes one `login:` line on stderr. See the README, "Zwift login".
@@ -113,7 +115,8 @@ All notable changes to zwift-bootstrap are in this file. The format follows [Kee
 - The `zwift-start` script and a desktop entry.
 - Release builds for linux_amd64 and an AUR package.
 
-[Unreleased]: https://github.com/bpauli/zwift-bootstrap/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/bpauli/zwift-bootstrap/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/bpauli/zwift-bootstrap/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/bpauli/zwift-bootstrap/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/bpauli/zwift-bootstrap/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/bpauli/zwift-bootstrap/compare/v0.4.1...v0.5.0
