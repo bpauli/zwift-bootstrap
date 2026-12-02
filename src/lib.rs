@@ -26,6 +26,7 @@
 //! - `keycloak` the Zwift login server: the token and logout requests, the redirect
 //! - `login`    the session of the user: what `launch` gives the game, `login`, `logout`
 //! - `login_window` the process boundary to the web view helper `zwift-bootstrap-login`
+//! - `video`    video routes: the Direct3D renderer of Wine and Video Screenshots in `prefs.xml`
 //! - this file  the public surface, `verify`, `launch`
 
 pub mod ble;
@@ -40,6 +41,8 @@ mod net;
 mod parallel;
 mod plan;
 mod sync;
+#[cfg_attr(not(test), expect(dead_code))]
+mod video;
 mod wire;
 
 use std::convert::Infallible;

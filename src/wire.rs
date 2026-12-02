@@ -1,5 +1,6 @@
-//! The XML boundary. Bytes in, domain types out. Nothing outside this module sees
-//! roxmltree, element names, or attribute names.
+//! The XML boundary of the protocol. Bytes in, domain types out. Nothing outside this module
+//! sees the element names or the attribute names of the protocol files. The other user of
+//! roxmltree is `video`, for the settings file of the game.
 //!
 //! The same parsers read the server copies and the local copies. A local file is no more
 //! trusted than a remote one (it may come from an old run or another installer).
