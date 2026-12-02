@@ -342,12 +342,9 @@ pub(crate) fn write_secret(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     replace(dest, &tmp, file, bytes)
 }
 
-/// Replace the content of a file that exists. A reader sees the old bytes or the new bytes.
-///
 /// Symlinks are resolved first, so a link stays a link and the file it points to changes.
 /// The `Documents` dir of a Wine prefix is usually a link to `~/Documents`. The tmp file is
-/// next to the real file, so the rename stays on one filesystem, and the new file gets the
-/// mode of the old one. `NotFound` when the file does not exist: never creates a file.
+/// next to the real file, so the rename stays on one filesystem.
 pub(crate) fn rewrite(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let real = fs::canonicalize(file)?;
     let mode = fs::metadata(&real)?.permissions();

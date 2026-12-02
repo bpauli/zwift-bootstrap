@@ -1,8 +1,3 @@
-//! Video routes for `launch`: the Direct3D renderer that Wine gives the video decoder of the
-//! game, and Video Screenshots in the settings file of the game (`prefs.xml`).
-//!
-//! No other module knows the path of `prefs.xml` or its syntax.
-
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -20,14 +15,10 @@ use crate::{Wine, disk};
 /// `AppDefaults\<exe>\Direct3D` and `Direct3D`.
 pub const D3D_CONFIG_ENV: &str = "WINE_D3D_CONFIG";
 
-/// The first Wine whose default renderer fails the video check of the game. From this version
-/// dxgi refuses a video device on an adapter with no decode profiles, and the OpenGL adapter
-/// has none (Wine commit 34d085e3e00c). An older Wine passes the check with the default
-/// renderer.
+/// From this version dxgi refuses a video device on an adapter with no decode profiles, and
+/// the OpenGL adapter has none (Wine commit 34d085e3e00c).
 const FIRST_WINE_THAT_NEEDS_VULKAN_FOR_VIDEO: (u32, u32) = (11, 20);
 
-/// Below `drive_c/users/<name>`. The game takes the Documents dir of Windows, and in a Wine
-/// prefix `Documents` is usually a link to `~/Documents`.
 const PREFS_IN_PROFILE: &str = "Documents/Zwift/prefs.xml";
 
 const CAPTURE_ELEMENT: &str = "VIDEO_CAPTURE_ENABLED";
@@ -35,10 +26,8 @@ const CAPTURE_OFF: &str = "<VIDEO_CAPTURE_ENABLED>0</VIDEO_CAPTURE_ENABLED>";
 
 /// What `launch` did for video routes. One per launch, in `Event::Video`.
 ///
-/// Each variant is one path through `decide`. The `video:` line (`Display`) and the
-/// `WINE_D3D_CONFIG` that Wine gets (`set_renderer`) both come from the variant, so they
-/// cannot disagree. `Vulkan` needs a `CaptureOff`: with the Vulkan renderer and Video
-/// Screenshots on, the game can stop at the start of a ride (issue #1).
+/// `Vulkan` needs a `CaptureOff`: with the Vulkan renderer and Video Screenshots on, the game
+/// can stop at the start of a ride (issue #1).
 #[derive(Clone, Debug, PartialEq)]
 pub enum VideoChoice {
     /// Wine gets `d3d_config`, which has `renderer=vulkan`.
@@ -65,10 +54,9 @@ pub enum VideoChoice {
 }
 
 /// Proof that each `prefs.xml` in the Wine prefix has an explicit 0 for Video Screenshots at
-/// this launch. The field is private: only `switch_off_capture` makes one.
+/// this launch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaptureOff {
-    /// The files that this launch wrote. Empty when each file had the 0 already.
     switched_off_in: Vec<PathBuf>,
 }
 
@@ -158,8 +146,6 @@ impl fmt::Display for CaptureKept {
 }
 
 impl VideoChoice {
-    /// The only writer of `WINE_D3D_CONFIG`. Only `Vulkan` sets it. For each other variant Wine
-    /// gets the variable of the caller as it is, set or not set.
     pub(crate) fn set_renderer(&self, command: &mut Command) {
         if let VideoChoice::Vulkan { d3d_config, .. } = self {
             command.env(D3D_CONFIG_ENV, d3d_config);
@@ -167,11 +153,6 @@ impl VideoChoice {
     }
 }
 
-/// All that `launch` does for video routes before it starts Wine. Never fails: each problem is
-/// a `VideoChoice`, and the game starts in all cases.
-///
-/// Edits each `prefs.xml` of the prefix that does not have Video Screenshots off. Runs
-/// `$WINE --version` when the caller named no renderer.
 pub(crate) fn apply(wine: &Wine) -> VideoChoice {
     let capture = switch_off_capture(&wine.prefix);
     decide(wine.d3d_config.as_deref(), capture, || {
@@ -179,10 +160,6 @@ pub(crate) fn apply(wine: &Wine) -> VideoChoice {
     })
 }
 
-/// Reads each `<prefix>/drive_c/users/*/Documents/Zwift/prefs.xml`, except `Public`, and
-/// writes the files that `with_capture_off` changes. The only maker of `CaptureOff`: it exists
-/// only when each file that exists has Video Screenshots off. Else the first problem is the
-/// result.
 fn switch_off_capture(prefix: &Path) -> Result<CaptureOff, CaptureKept> {
     let users = prefix.join("drive_c/users");
     let no_prefs = || CaptureKept::NoPrefs {
@@ -221,9 +198,22 @@ fn switch_off_capture(prefix: &Path) -> Result<CaptureOff, CaptureKept> {
             prefs => prefs,
         };
         found = true;
-        match switch_off_in(&file, prefs) {
-            Ok(true) => capture.switched_off_in.push(file),
-            Ok(false) => {}
+        let io = |e: io::Error| CaptureKept::Io {
+            file: file.clone(),
+            cause: e.to_string(),
+        };
+        let edit = prefs.map_err(io).and_then(|prefs| {
+            with_capture_off(&prefs).map_err(|reason| CaptureKept::NotPrefs {
+                file: file.clone(),
+                reason,
+            })
+        });
+        match edit {
+            Ok(None) => {}
+            Ok(Some(new)) => match disk::rewrite(&file, &new) {
+                Ok(()) => capture.switched_off_in.push(file),
+                Err(e) => kept = kept.or(Some(io(e))),
+            },
             Err(problem) => kept = kept.or(Some(problem)),
         }
     }
@@ -231,22 +221,6 @@ fn switch_off_capture(prefix: &Path) -> Result<CaptureOff, CaptureKept> {
         Some(kept) => Err(kept),
         None if found => Ok(capture),
         None => Err(no_prefs()),
-    }
-}
-
-/// `Ok(true)` when this call wrote the file.
-fn switch_off_in(file: &Path, prefs: io::Result<Vec<u8>>) -> Result<bool, CaptureKept> {
-    let io = |e: io::Error| CaptureKept::Io {
-        file: file.to_owned(),
-        cause: e.to_string(),
-    };
-    match with_capture_off(&prefs.map_err(io)?) {
-        Ok(None) => Ok(false),
-        Ok(Some(new)) => disk::rewrite(file, &new).map(|()| true).map_err(io),
-        Err(reason) => Err(CaptureKept::NotPrefs {
-            file: file.to_owned(),
-            reason,
-        }),
     }
 }
 
@@ -266,8 +240,6 @@ fn wine_version(command: &OsStr) -> WineVersion {
     }
 }
 
-/// The policy, pure. A renderer of the caller wins. Then the Wine version tells if the Vulkan
-/// renderer is necessary, and only then the capture proof tells if it is safe.
 fn decide(
     caller_d3d_config: Option<&OsStr>,
     capture: Result<CaptureOff, CaptureKept>,
@@ -288,9 +260,7 @@ fn decide(
                 capture,
             }
         }
-        // A Wine that does not say its version is not taken as old: with Video Screenshots
-        // off, no harm from the Vulkan renderer is known.
-        _ => match capture {
+        WineVersion::Release { .. } | WineVersion::Unknown => match capture {
             Ok(capture) => VideoChoice::Vulkan {
                 d3d_config: with_vulkan(caller_d3d_config),
                 capture,
@@ -300,9 +270,8 @@ fn decide(
     }
 }
 
-/// True when Wine finds a `renderer` key in the value: an entry, between `,` or `;`, that
-/// starts with `renderer=`. Same rule as `config_list_get_value` in Wine
-/// `dlls/wined3d/wined3d_main.c`: exact case, no trim.
+/// Same rule as `config_list_get_value` in Wine `dlls/wined3d/wined3d_main.c`: exact case,
+/// no trim.
 fn names_renderer(d3d_config: &OsStr) -> bool {
     d3d_config
         .as_bytes()
@@ -310,8 +279,6 @@ fn names_renderer(d3d_config: &OsStr) -> bool {
         .any(|entry| entry.starts_with(b"renderer="))
 }
 
-/// The value for Wine when the caller named no renderer. The other keys of the caller stay:
-/// `csmt=0` gives `csmt=0,renderer=vulkan`.
 fn with_vulkan(caller: Option<&OsStr>) -> OsString {
     let mut config = OsString::new();
     if let Some(caller) = caller.filter(|caller| !caller.is_empty()) {
@@ -324,18 +291,15 @@ fn with_vulkan(caller: Option<&OsStr>) -> OsString {
 
 #[derive(Clone, Debug, PartialEq)]
 enum WineVersion {
-    /// `text` is the first word of `$WINE --version`, for example `wine-11.0`.
     Release {
         major: u32,
         minor: u32,
         text: String,
     },
-    /// `$WINE --version` did not answer, or the answer does not start with `wine-N.N`.
     Unknown,
 }
 
 impl WineVersion {
-    /// `wine-11.20 (Staging)` is 11.20. `wine-10.0-rc3` is 10.0.
     fn parse(stdout: &str) -> WineVersion {
         let release = || {
             let text = stdout.split_whitespace().next()?;
@@ -353,17 +317,7 @@ impl WineVersion {
     }
 }
 
-/// The edit of `prefs.xml`, pure.
-///
-/// - `Ok(None)`: `ZWIFT/CONFIG/VIDEO_CAPTURE_ENABLED` is 0 already. Nothing to write.
-/// - `Ok(Some(new))`: `new` is `prefs` with one change. The element has the value 0, or, when
-///   the element was missing, it is a new last child of `CONFIG`. The game reads a missing
-///   element as on, so the 0 must be explicit. All other bytes stay: the line ends, the indent,
-///   the name and the email of the user.
-/// - `Err(reason)`: not a complete Zwift settings file. The caller must not write it.
-///
-/// roxmltree finds the place, then the bytes are spliced, not written again from a tree. The
-/// result is parsed again before it is returned, so a bad splice is never written.
+/// The game reads a missing `VIDEO_CAPTURE_ENABLED` as on, so the 0 must be explicit.
 fn with_capture_off(prefs: &[u8]) -> Result<Option<Vec<u8>>, String> {
     let text = std::str::from_utf8(prefs).map_err(|_| "not UTF-8".to_owned())?;
     let Some((range, replacement)) = capture_edit(text)? else {
@@ -377,8 +331,6 @@ fn with_capture_off(prefs: &[u8]) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-/// `None` when Video Screenshots is off. Else the byte range of `prefs` to replace, and the
-/// replacement.
 fn capture_edit(prefs: &str) -> Result<Option<(Range<usize>, String)>, String> {
     let doc = Document::parse(prefs).map_err(|e| e.to_string())?;
     let root = doc.root_element();
@@ -662,8 +614,6 @@ mod tests {
         }
     }
 
-    /// The shape of a real `prefs.xml` (CRLF, 4-space indent, no XML declaration), with the
-    /// personal values replaced.
     fn prefs(capture: Option<&str>) -> Vec<u8> {
         let element = capture.map_or_else(String::new, |value| {
             format!("        <VIDEO_CAPTURE_ENABLED>{value}</VIDEO_CAPTURE_ENABLED>\r\n")

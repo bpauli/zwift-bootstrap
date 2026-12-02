@@ -27,8 +27,6 @@ fn binary_at(exe: &Path, dirs: &Dirs, args: &[&str]) -> Command {
     command
 }
 
-/// No test reaches a real Wine prefix: `HOME`, `XDG_DATA_HOME` and `WINEPREFIX` are below the
-/// temp dir, also for a test that removes one of them.
 fn account_at(exe: &Path, dirs: &Dirs, args: &[&str]) -> Command {
     let mut command = Command::new(exe);
     command
@@ -121,9 +119,6 @@ fn verify_command_exits_non_zero_on_problems() {
     assert_eq!(stdout(&bad), "unchanged.dll: missing\n5 files checked, 1 problems\n");
 }
 
-/// A `$WINE` that answers `--version` like Wine 11.20. Else it prints the program it was asked
-/// to run and the first two bytes of that program, then runs the rest of its arguments with
-/// `sh`.
 fn fake_wine(dirs: &Dirs) -> PathBuf {
     fake_wine_version(dirs, "wine-11.20 (Staging)")
 }
@@ -454,7 +449,6 @@ fn prefs_file(dirs: &Dirs) -> PathBuf {
     prefs_file_of(dirs, "rider")
 }
 
-/// The shape of a real `prefs.xml`: CRLF, 4-space indent, no XML declaration.
 fn prefs(capture: &str) -> Vec<u8> {
     format!(
         "<ZWIFT>\r\n    <CONFIG>\r\n        <EMAIL>rider@example.com</EMAIL>\r\n        \

@@ -83,7 +83,7 @@ pub const BLE_SOCKET_ENV: &str = "ZWIFT_BLE_SOCKET";
 /// the variable before it starts the game.
 pub const TOKEN_ENV: &str = "ZWIFT_BOOTSTRAP_TOKEN";
 
-/// The Wine that `launch` starts the game with. The shell reads it from the environment.
+/// The Wine that `launch` starts the game with.
 pub struct Wine {
     /// `$WINE`.
     pub command: OsString,
