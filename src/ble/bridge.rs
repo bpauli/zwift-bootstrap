@@ -28,8 +28,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Runs while process `parent` is this process's parent: `launch` passes its own PID,
-/// which Wine keeps after the exec, so the bridge ends with the game.
-pub fn serve(socket: &Path, parent: u32) -> Result<(), String> {
+/// which Wine keeps after the exec, so the bridge ends with the game. Without `adapter`,
+/// the bridge uses hci0, or the first adapter when there is no hci0.
+pub fn serve(socket: &Path, parent: u32, adapter: Option<&str>) -> Result<(), String> {
     let mgmt = match mgmt::open() {
         Ok(fd) => Some(fd),
         Err(e) => {
@@ -41,10 +42,10 @@ pub fn serve(socket: &Path, parent: u32) -> Result<(), String> {
         eprintln!("ble-bridge: cannot drop capabilities: {e}");
     }
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    runtime.block_on(run(socket, parent, mgmt))
+    runtime.block_on(run(socket, parent, adapter, mgmt))
 }
 
-async fn run(socket: &Path, parent: u32, mgmt: Option<OwnedFd>) -> Result<(), String> {
+async fn run(socket: &Path, parent: u32, wanted: Option<&str>, mgmt: Option<OwnedFd>) -> Result<(), String> {
     if std::os::unix::process::parent_id() != parent {
         eprintln!("ble-bridge: process {parent} is no longer the parent of the helper, so the helper stops");
         return Ok(());
@@ -55,8 +56,11 @@ async fn run(socket: &Path, parent: u32, mgmt: Option<OwnedFd>) -> Result<(), St
     let _ = std::fs::remove_file(socket);
     let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     eprintln!("ble-bridge: listening on {}", socket.display());
-    let adapter = match find_adapter(None).await {
-        Ok(adapter) => Some(adapter),
+    let adapter = match find_adapter(wanted).await {
+        Ok(adapter) => {
+            eprintln!("ble-bridge: using adapter {}", adapter.name());
+            Some(adapter)
+        }
         Err(e) => {
             eprintln!("ble-bridge: no Bluetooth adapter: {e}");
             None
