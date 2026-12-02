@@ -155,6 +155,11 @@ To use the GPU test again, run `zwift-bootstrap graphics auto`. `zwift-bootstrap
 ## Graphics tips
 
 - **Laptop battery saver.** On battery, Zwift limits the frame rate to about 20 FPS. Switch off the battery saver in the Zwift settings, or connect the charger.
+- **System power profile.** With the `power-saver` profile, the main thread of the game is too slow: the GPU load stays low and the ride stutters (issue #1). Use the `performance` profile, or set it only while the game runs:
+
+  ```sh
+  powerprofilesctl launch --profile performance -- zwift-bootstrap launch
+  ```
 
 ## Video routes
 
