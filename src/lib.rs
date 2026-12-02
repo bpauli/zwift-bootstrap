@@ -71,6 +71,10 @@ const LAUNCHER_STUB: (&str, &[u8]) =
 /// The environment variable that tells the BleWin10Lib shim where `ble::serve` listens.
 pub const BLE_SOCKET_ENV: &str = "ZWIFT_BLE_SOCKET";
 
+/// The launcher stub appends the value of this variable unchanged as `--token=` and removes
+/// the variable before it starts the game. Same name as TOKEN_ENV in shim/zwiftlauncher.c.
+pub const TOKEN_ENV: &str = "ZWIFT_BOOTSTRAP_TOKEN";
+
 pub struct Config {
     pub install_dir: PathBuf,
     pub staging_dir: PathBuf,
@@ -285,6 +289,7 @@ impl Bootstrapper {
             "ZwiftApp.exe"
         };
         let mut command = Command::new(wine);
+        command.env_remove(TOKEN_ENV);
         if let Some(socket) = ble_socket {
             command.env(BLE_SOCKET_ENV, socket);
         }
@@ -339,4 +344,15 @@ impl Bootstrapper {
 /// A game file that `launch` replaced with a shim is not a problem for `verify`.
 fn is_shim(path: &RelPath, file: &Path) -> bool {
     SHIMS.iter().any(|(name, bytes)| path.as_str() == *name && std::fs::read(file).is_ok_and(|b| b == *bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_launcher_stub_reads_the_token_from_token_env() {
+        let wide: Vec<u8> = TOKEN_ENV.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(LAUNCHER_STUB.1.windows(wide.len()).any(|w| w == wide), "{TOKEN_ENV} in UTF-16LE");
+    }
 }

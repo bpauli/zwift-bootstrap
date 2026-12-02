@@ -349,3 +349,20 @@ fn launch_with_no_profile_files_leaves_the_choice_to_the_game() {
     binary(&dirs, &["install", "--base-url", &cdn.base_url]).output().unwrap();
     assert_eq!(launch_graphics_line(&dirs), "graphics: game default (no original profile files)");
 }
+
+/// The game prints the token that the stub would pass, or `unset`.
+const TOKEN_GAME: &[u8] = b"printf 'token=%s\\n' \"${ZWIFT_BOOTSTRAP_TOKEN-unset}\"\n";
+
+#[test]
+fn launch_never_passes_a_token_from_the_callers_environment() {
+    let cdn = FakeCdn::start(Release { version: "1.0.1", files: &[("ZwiftApp.exe", TOKEN_GAME)] });
+    let dirs = binary_dirs();
+    binary(&dirs, &["install", "--base-url", &cdn.base_url]).output().unwrap();
+    let output = binary(&dirs, &["launch"])
+        .env("WINE", fake_wine(&dirs))
+        .env("ZWIFT_BOOTSTRAP_TOKEN", "stale-token-value")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(stdout(&output), format!("{}token=unset\n", stub_line(&dirs)));
+}
