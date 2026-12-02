@@ -23,12 +23,14 @@
 //! - `ble`      the Bluetooth LE bridge that the BleWin10Lib shim talks to
 //! - `graphics` the graphics profile that `launch` writes, and its setting
 //! - `gpu_test` the OpenGL workload that `graphics` picks the profile from
+//! - `login_window` the process boundary to the web view helper `zwift-bootstrap-login`
 //! - this file  the public surface, `verify`, `launch`
 
 pub mod ble;
 mod disk;
 mod gpu_test;
 mod graphics;
+pub mod login_window;
 mod model;
 mod net;
 mod parallel;
