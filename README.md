@@ -80,6 +80,7 @@ Options:
 - `--window` shows the progress of `install` and `update` in a small window. The window opens only when there is something to download, and it has a **Cancel** button. A cancel stops the command with exit code 130. Without a display, the command shows the progress on stderr only.
 - `WINE` sets the Wine command for `launch`. The default is `wine`.
 - `WINEPREFIX` sets the Wine prefix for `launch`. The default is `$XDG_DATA_HOME/zwift-wine`.
+- `WINE_D3D_CONFIG` sets the Direct3D options of Wine. When the value has no `renderer` key, `launch` adds `renderer=vulkan` on Wine 11.20 and later. See "Video routes".
 - `XDG_STATE_HOME` sets the directory of the Zwift session. The default is `~/.local/state`. See "Zwift login".
 - Arguments after `--` go to the game, for example `zwift-bootstrap launch -- --some-flag`.
 
@@ -157,19 +158,47 @@ To use the GPU test again, run `zwift-bootstrap graphics auto`. `zwift-bootstrap
 
 ## Video routes
 
-With the default Wine settings, Zwift shows a technical error when you select **Video** in the route list. Zwift needs H.264 video decoding through Direct3D 11, and Wine supplies this only with its Vulkan renderer.
+Some routes have a **Video** entry in the route list. For these routes, Zwift needs H.264 video decoding through Direct3D 11. Before each start, `launch` does two things:
 
-1. Install a 64-bit Vulkan driver for your GPU and the GStreamer H.264 plugins. On Arch Linux: `pacman -S gst-plugins-bad gst-libav` and `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`. On Debian and Ubuntu: `apt install gstreamer1.0-plugins-bad gstreamer1.0-libav mesa-vulkan-drivers`.
-2. Set the Vulkan renderer for the game only:
+- It switches off **Video Screenshots** in the settings file of the game, `Documents/Zwift/prefs.xml` in the Wine prefix. `launch` changes only this one value. The video capture of the game does not work with Wine: it can stop the game at the start of a ride, use all of the RAM, or fill the log.
+- On Wine 11.20 and later, it gives Wine the Vulkan renderer for Direct3D (`WINE_D3D_CONFIG=renderer=vulkan`). From Wine 11.20, the default renderer fails the video check of the game. An earlier Wine passes the check with its default renderer, so `launch` does not change the renderer. The game draws with OpenGL. Only the video decoder uses Direct3D, so a ride without video does not change.
 
-   ```sh
-   WINEPREFIX=~/.local/share/zwift-wine wine reg add 'HKCU\Software\Wine\AppDefaults\ZwiftApp.exe\Direct3D' /v renderer /t REG_SZ /d vulkan /f
-   ```
+`launch` writes the result on stderr, for example:
 
-3. In the Zwift settings, switch off **Video Screenshots**. With the Vulkan renderer or the GStreamer plugins, the video capture of the game can stop the game or use all of the RAM.
-4. Start the game. In `~/Documents/Zwift/Logs/Log.txt`, find the line that starts with `VideoDecoderContext`. `hardware decode supported` tells you that the check passed. `0x887A0004` tells you that Wine does not use Vulkan video decoding. Then make sure that you did step 2 and that your driver supports Vulkan video. On Intel GPUs, you possibly must also set `ANV_VIDEO_DECODE=1`.
+```text
+video: Vulkan renderer for the video decoder, Video Screenshots off
+```
 
-To use the default renderer again:
+You must install these parts yourself:
+
+- The GStreamer H.264 plugins. On Arch Linux: `pacman -S gst-plugins-bad gst-libav`. On Debian and Ubuntu: `apt install gstreamer1.0-plugins-bad gstreamer1.0-libav`. The `.deb` package recommends them, so `apt` installs them with zwift-bootstrap.
+- On Wine 11.20 and later, a 64-bit Vulkan driver with H.264 video decoding. On Arch Linux: `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`. On Debian and Ubuntu: `mesa-vulkan-drivers`. On Intel GPUs, you possibly must also set `ANV_VIDEO_DECODE=1`.
+
+These are the `video:` lines:
+
+- `Vulkan renderer for the video decoder, Video Screenshots off`: Wine 11.20 or later. Video routes can work. When this launch wrote the settings file, the line ends with `switched off in` and the path of the file.
+- `default renderer (wine-11.0 passes the video check without Vulkan), Video Screenshots off`: Wine before 11.20. Video routes can work with the default renderer.
+- `renderer from WINE_D3D_CONFIG (renderer=gl), Video Screenshots off`: you set a renderer, and `launch` does not change it.
+- `off at this start (no .../drive_c/users/*/Documents/Zwift/prefs.xml yet; the game makes it at its first start)`: this is the first start in this Wine prefix. The game has no settings file yet, so Video Screenshots can be on, and `launch` does not set the Vulkan renderer. Stop the game and start it again.
+- `off (cannot switch off Video Screenshots: ...)`: `launch` cannot read or write the settings file. Correct the cause that the line gives.
+
+`launch` sets the Vulkan renderer only when Video Screenshots is off. On some GPUs, the two together stop the game at the start of each ride. Do not switch on Video Screenshots in the game. `launch` switches it off again at the next start.
+
+`launch` does not change a renderer that you set in `WINE_D3D_CONFIG`. It adds `renderer=vulkan` to other keys: `csmt=0` becomes `csmt=0,renderer=vulkan`. To use the default renderer of Wine:
+
+```sh
+WINE_D3D_CONFIG=renderer=gl zwift-bootstrap launch
+```
+
+`launch` cannot test the Vulkan driver or the GStreamer plugins. If the game shows a technical error when you select **Video**, look at the decoding check of the game:
+
+```sh
+grep VideoDecoderContext ~/Documents/Zwift/Logs/Log.txt
+```
+
+`hardware decode supported` tells you that the check passed. `0x887A0004` tells you that Wine found no H.264 decoding. On Wine 11.20 and later, make sure that the `video:` line shows the Vulkan renderer and that your Vulkan driver supports video decoding.
+
+If you set the registry key from an older version of this section, delete it. With the key, Wine uses the Vulkan renderer also when `launch` cannot switch off Video Screenshots:
 
 ```sh
 WINEPREFIX=~/.local/share/zwift-wine wine reg delete 'HKCU\Software\Wine\AppDefaults\ZwiftApp.exe\Direct3D' /f
@@ -218,7 +247,8 @@ If you use one of these, please send a [hardware report](https://github.com/bpau
 
 - Bluetooth LE sensors and trainers other than the ones above.
 - ANT+ sticks other than the ANT USBStick2.
-- Riding a video route. Only the decoding check after the login is tested, on an AMD Radeon 880M with the Vulkan renderer.
+- Riding a video route. Only the decoding check after the login is tested, on an AMD Radeon 880M: with Wine 11.20 and the Vulkan renderer, and with Wine 11.0 and the default renderer.
+- Video routes with a Wine before 11.0.
 - Frame rate during a ride on hardware other than an AMD Radeon 880M. The limits of the GPU test come from this GPU only.
 
 ## How it works
