@@ -9,7 +9,7 @@ This is an unofficial project. It is not made, supported or approved by Zwift, I
 ## What it does
 
 - **Install and update.** Reads the current game version from the Zwift CDN, downloads only the files that changed, and checks the length and CRC-32 of every file. The install directory changes only after all files have passed. An interrupted run continues on the next run.
-- **Start the game.** Runs `ZwiftApp.exe` through Wine from the install directory. The game shows its own login screen.
+- **Start the game.** Runs `ZwiftApp.exe` through Wine from the install directory. You log in to Zwift one time in a login window. At each later start, the game gets a new token from your session and does not ask for your password.
 - **Check the files.** `verify` compares every installed file with the manifest.
 
 ## Why not Lutris, Bottles or Docker?
@@ -24,6 +24,7 @@ This is an unofficial project. It is not made, supported or approved by Zwift, I
 - Linux on x86_64.
 - Wine. wine-staging 11 works.
 - BlueZ, for Bluetooth LE sensors.
+- WebKitGTK 4.1 and GTK 3, for the Zwift login window. The packages install them.
 
 ## Install
 
@@ -55,7 +56,7 @@ dnf asks you to import the signing key. It is the key of the APT repository, wit
 
 The package also installs `zwift-start` and the desktop entry, and gives `zwift-bootstrap-ble` its capability. Red Hat Enterprise Linux 9 and its rebuilds, for example Rocky Linux 9, cannot install the package. They have glibc 2.34, and zwift-bootstrap needs glibc 2.35 or later.
 
-Each release also has the `.deb` file, the `.rpm` file and the binaries as a `.tar.gz` file on its GitHub release page. Put `zwift-bootstrap` and the Bluetooth LE helper `zwift-bootstrap-ble` into the same directory, and see "Bluetooth LE sensors" for the capability of the helper. The binaries need the D-Bus library (`libdbus-1`), which most desktops already have.
+Each release also has the `.deb` file, the `.rpm` file and the binaries as a `.tar.gz` file on its GitHub release page. Put `zwift-bootstrap`, the Bluetooth LE helper `zwift-bootstrap-ble` and the login window `zwift-bootstrap-login` into the same directory, and see "Bluetooth LE sensors" for the capability of the helper. The binaries need the D-Bus library (`libdbus-1`), which most desktops already have. `zwift-bootstrap-login` also needs WebKitGTK 4.1 (`libwebkit2gtk-4.1`). Without it, `zwift-bootstrap` works, and the game shows its own login screen.
 
 To build from source, see [docs/building.md](docs/building.md).
 
@@ -67,6 +68,8 @@ zwift-bootstrap install    # first install, about 4.8 GiB
 zwift-bootstrap update     # bring an install to the server version
 zwift-bootstrap verify     # check all files, exit 1 on a problem
 zwift-bootstrap launch     # start the game with Wine
+zwift-bootstrap login      # log in to Zwift without a game start
+zwift-bootstrap logout     # end the Zwift session and delete it from this computer
 zwift-bootstrap graphics   # show or set the graphics profile
 ```
 
@@ -77,6 +80,7 @@ Options:
 - `--window` shows the progress of `install` and `update` in a small window. The window opens only when there is something to download, and it has a **Cancel** button. A cancel stops the command with exit code 130. Without a display, the command shows the progress on stderr only.
 - `WINE` sets the Wine command for `launch`. The default is `wine`.
 - `WINEPREFIX` sets the Wine prefix for `launch`. The default is `$XDG_DATA_HOME/zwift-wine`.
+- `XDG_STATE_HOME` sets the directory of the Zwift session. The default is `~/.local/state`. See "Zwift login".
 - Arguments after `--` go to the game, for example `zwift-bootstrap launch -- --some-flag`.
 
 Downloads are staged in `$XDG_CACHE_HOME/zwift/downloads` (`~/.cache/zwift/downloads`).
@@ -109,6 +113,23 @@ install -Dm644 contrib/zwift.png ~/.local/share/icons/hicolor/192x192/apps/zwift
 ```
 
 The desktop entry uses the Zwift icon from zwift.com.
+
+## Zwift login
+
+The first `launch` opens a "Zwift login" window with the Zwift login page. Log in there one time. zwift-bootstrap keeps the session and gives the game a new token at each start, so the game does not ask for your password. The official Zwift launcher does the same.
+
+zwift-bootstrap does not see or keep your password. It keeps one refresh token in `$XDG_STATE_HOME/zwift-bootstrap/session.json` (`~/.local/state/zwift-bootstrap/session.json`). Only your user can read this file (mode 0600). The login window keeps no cookies. The session ends when you do not start the game for 8 days. Then the login window opens again.
+
+```sh
+zwift-bootstrap login      # log in now, without a game start
+zwift-bootstrap logout     # end the session at Zwift and delete the file
+```
+
+To use a different Zwift account, run `logout` and then `launch` or `login`. When Zwift does not answer, `logout` keeps the file and exits with code 2. Run it again later.
+
+`launch` writes one `login:` line on stderr before the game starts, for example `login: session refreshed`. The game starts with its own login screen when there is no display, no WebKitGTK 4.1 or no network, or when you close the login window. The line tells which of these occurred.
+
+The game gets the token on its command line, as with the official launcher. Other users on the same computer can see the command line of a process, for example with `ps`. So they can see the token while the game runs.
 
 ## Graphics profile
 
@@ -202,7 +223,7 @@ If you use one of these, please send a [hardware report](https://github.com/bpau
 
 ## How it works
 
-See [docs/protocol.md](docs/protocol.md) for the CDN files and the checksum format.
+See [docs/protocol.md](docs/protocol.md) for the CDN files, the checksum format, the game start and the Zwift login.
 
 ## License
 

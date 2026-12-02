@@ -4,6 +4,17 @@ All notable changes to zwift-bootstrap are in this file. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `launch` logs in to Zwift for the game, so the game no longer asks for the password at each start (issue #8). At the first start, a "Zwift login" window shows the Zwift login page. After the login, zwift-bootstrap keeps one refresh token in `$XDG_STATE_HOME/zwift-bootstrap/session.json` (mode 0600) and gives the game a new token at each start, like the official launcher. zwift-bootstrap never sees the password. When there is no display, no WebKitGTK 4.1 or no network, or when the user closes the window, the game shows its own login screen as before. `launch` writes one `login:` line on stderr. See the README, "Zwift login".
+- `zwift-bootstrap login` logs in without a game start. `zwift-bootstrap logout` ends the session at Zwift and deletes the file.
+- The login window is the new binary `zwift-bootstrap-login`. The packages and the tarball install it next to `zwift-bootstrap`.
+
+### Changed
+
+- The `.deb` and `.rpm` packages depend on WebKitGTK 4.1 and GTK 3. `zwift-bootstrap` itself does not link them, so the binaries of the tarball start without WebKitGTK.
+- A build from source needs the WebKitGTK 4.1 and GTK 3 development files. `cargo install --path . --no-default-features` builds without the login window.
+
 ## [0.5.2] - 2026-11-06
 
 ### Added
