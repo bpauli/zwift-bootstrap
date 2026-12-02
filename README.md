@@ -225,7 +225,14 @@ Wine cannot run the Bluetooth LE library of the game (`BleWin10Lib.dll`). So `la
 
 The helper listens on `$XDG_RUNTIME_DIR/zwift-bootstrap-ble.sock`. If `XDG_RUNTIME_DIR` is not set, or `zwift-bootstrap-ble` is not next to `zwift-bootstrap`, the game starts without Bluetooth LE, and `launch` writes one warning line. The helper writes its own lines on the stderr of `launch`, and each line starts with `ble-bridge:`. When the helper is ready, it writes `ble-bridge: listening on` and the socket path.
 
-The helper uses the Bluetooth adapter hci0. When there is no hci0, it uses the first adapter. To use a different adapter, for example a USB dongle next to a built-in adapter, set `ZWIFT_BLE_ADAPTER`, for example `ZWIFT_BLE_ADAPTER=hci1 zwift-bootstrap launch`. `ls /sys/class/bluetooth` shows the names of the adapters. The helper writes `ble-bridge: using adapter` and the name of the adapter that it uses. When the adapter is not there, the helper writes `ble-bridge: no Bluetooth adapter` and the names of the adapters that are there, and it tells the game that Bluetooth is off.
+The helper uses the Bluetooth adapter hci0. When there is no hci0, it uses the first adapter. To use a different adapter, for example a USB dongle next to a built-in adapter, set `ZWIFT_BLE_ADAPTER` to the name or to the Bluetooth address of the adapter:
+
+```sh
+ZWIFT_BLE_ADAPTER=hci1 zwift-bootstrap launch
+ZWIFT_BLE_ADAPTER=00:1A:7D:DA:71:13 zwift-bootstrap launch
+```
+
+For a USB dongle, use the address. The kernel can give the dongle a different name (hci number) after a reboot, but the address does not change. Upper case and lower case letters in the address are the same. `bluetoothctl list` shows the addresses of the adapters, and `ls /sys/class/bluetooth` shows the names. The helper writes `ble-bridge: using adapter`, the name and the address of the adapter that it uses, for example `ble-bridge: using adapter hci1 (00:1A:7D:DA:71:13)`. When the adapter is not there, the helper writes `ble-bridge: no Bluetooth adapter` and the name and the address of each adapter that is there, and it tells the game that Bluetooth is off.
 
 ### The CAP_NET_ADMIN capability
 
