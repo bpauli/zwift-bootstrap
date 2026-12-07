@@ -4,6 +4,8 @@ All notable changes to zwift-bootstrap are in this file. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-07
+
 ### Changed
 
 - The short description of the `.deb` and `.rpm` packages is now "Install, update and run Zwift on Linux with Wine, without the Windows launcher". `apt show` and `dnf info` show it.
@@ -139,7 +141,8 @@ All notable changes to zwift-bootstrap are in this file. The format follows [Kee
 - The `zwift-start` script and a desktop entry.
 - Release builds for linux_amd64 and an AUR package.
 
-[Unreleased]: https://github.com/bpauli/zwift-bootstrap/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/bpauli/zwift-bootstrap/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/bpauli/zwift-bootstrap/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/bpauli/zwift-bootstrap/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/bpauli/zwift-bootstrap/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/bpauli/zwift-bootstrap/compare/v0.5.2...v0.6.0
