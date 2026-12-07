@@ -2,7 +2,7 @@
 name = "zwift-bootstrap"
 version = "0.7.0"
 edition = "2024"
-description = "Install, update and start the Zwift game files on Linux with Wine"
+description = "Install, update and run Zwift on Linux with Wine, without the Windows launcher"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/bpauli/zwift-bootstrap"
 readme = "README.md"
