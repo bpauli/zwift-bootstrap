@@ -1,6 +1,6 @@
-# zwift-bootstrap
+# zwift-bootstrap: Zwift on Linux
 
-A native Linux replacement for the Zwift Windows launcher. The binary `zwift-bootstrap` installs and updates the Zwift game files directly from the Zwift CDN. Then it starts `ZwiftApp.exe` with Wine. You do not need the Windows launcher, .NET or WebView2 in your Wine prefix.
+Run Zwift on Linux without the Windows launcher. The binary `zwift-bootstrap` installs and updates the Zwift game files directly from the Zwift CDN. Then it starts `ZwiftApp.exe` with Wine. Your Bluetooth LE and ANT+ sensors connect to the game without the Zwift Companion app. You do not need the Windows launcher, .NET or WebView2 in your Wine prefix.
 
 ![Zwift on the Champs-Élysées, started with zwift-bootstrap on Linux, next to a browser and a terminal](docs/screenshot.png)
 
@@ -12,12 +12,24 @@ This is an unofficial project. It is not made, supported or approved by Zwift, I
 - **Start the game.** Runs `ZwiftApp.exe` through Wine from the install directory. You log in to Zwift one time in a login window. At each later start, the game gets a new token from your session and does not ask for your password.
 - **Check the files.** `verify` compares every installed file with the manifest.
 
-## Why not Lutris, Bottles or Docker?
+## Zwift on Linux: zwift-bootstrap, netbrain/zwift, Lutris and Bottles
 
-- **No Windows launcher.** The other ways install the Zwift Windows launcher in Wine. The launcher needs .NET and WebView2 in the Wine prefix, and these installs often fail. zwift-bootstrap gets the game files directly from the Zwift CDN.
+All ways to run Zwift on Linux run the Windows game with Wine. They differ in how they install the game and how your sensors reach it.
+
+| | zwift-bootstrap | [netbrain/zwift](https://github.com/netbrain/zwift) | Lutris or Bottles |
+|---|---|---|---|
+| Where Wine runs | On your system | In a Docker or Podman container | On your system |
+| Game install and updates | From the Zwift CDN, without the Windows launcher | Comes with the container image | With the Zwift Windows launcher in Wine |
+| Bluetooth LE sensors | Through BlueZ, from the pairing screen of the game | Through the Zwift Companion app, or a trainer as a bridge | Through the Zwift Companion app as a bridge |
+| ANT+ USB sticks | Yes | No | No |
+| Install | Packages for Arch Linux (AUR), Debian, Ubuntu and Fedora | Install script and container image | The Lutris or Bottles app |
+
+- **No Windows launcher.** The launcher needs .NET and WebView2 in the Wine prefix, and these installs often fail. zwift-bootstrap gets the game files directly from the Zwift CDN.
 - **Bluetooth LE sensors in the game.** Wine cannot run the Bluetooth LE library of the game. zwift-bootstrap connects your trainer and sensors through BlueZ, from the pairing screen of the game. You do not need the Zwift Companion app as a bridge.
 - **ANT+ USB sticks.** Wine has no driver for ANT sticks. zwift-bootstrap sends the ANT+ traffic through the Linux serial device of the stick.
 - **No container.** Wine runs on your system, with your GPU driver and tools such as `gamemoderun` and MangoHud.
+
+Choose netbrain/zwift if you want Zwift in a container, or several Zwift instances on one machine.
 
 ## Requirements
 
