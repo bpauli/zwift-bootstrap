@@ -42,6 +42,7 @@ int main(void)
     WCHAR buf[MAX_PATH], exe[MAX_PATH];
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
+    HANDLE job;
     DWORD code = 1, token = GetEnvironmentVariableW(TOKEN_ENV, NULL, 0);
     if (*name == L'"') name++, end--;
     if (end <= name || end - name >= MAX_PATH) return 2;
@@ -59,8 +60,29 @@ int main(void)
     ZeroMemory(&si, sizeof si);
     si.cb = sizeof si;
     if (!SearchPathW(NULL, buf, NULL, MAX_PATH, exe, NULL)) return 3;
-    if (!CreateProcessW(exe, command, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return 4;
+    job = CreateJobObjectW(NULL, NULL);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit;
+        ZeroMemory(&limit, sizeof limit);
+        limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit)) {
+            CloseHandle(job);
+            job = NULL;
+        }
+    }
+    if (!CreateProcessW(exe, command, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
+        if (job) CloseHandle(job);
+        return 4;
+    }
+    if (job && !AssignProcessToJobObject(job, pi.hProcess)) {
+        CloseHandle(job);
+        job = NULL;
+    }
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
     WaitForSingleObject(pi.hProcess, INFINITE);
     GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    if (job) CloseHandle(job);
     return (int)code;
 }
