@@ -4,6 +4,10 @@ All notable changes to zwift-bootstrap are in this file. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- Stopping `launch` with Ctrl+C (`SIGINT`), `SIGTERM` or `SIGHUP` now stops `ZwiftApp.exe` and its child processes (issue #18). Other Wine processes in the same Wine prefix keep running.
+
 ## [0.7.1] - 2026-12-07
 
 ### Changed
